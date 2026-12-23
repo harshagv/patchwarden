@@ -22,6 +22,7 @@ from ..errors import AppError
 from ..fakes import DemoWorld, FakeHostingAdapter
 from ..models import AuditLog, Backup, Credential, PatchJob, PatchState, Platform, Site, User
 from ..scanner.fetch import FetchError, SafeFetcher
+from ..scanner.service import site_address
 from ..scanner.versions import FIXED_VERSIONS, LAST_DEAD_BRANCH, fmt, parse_version
 from ..security import access
 from ..security.crypto import CredentialVault
@@ -83,10 +84,11 @@ def check_targets(site: Site) -> list[tuple[str, str]]:
 
 async def run_checks(fetcher: SafeFetcher, site: Site) -> list[dict]:
     results = []
+    address = site_address(site)
     for name, path in check_targets(site):
         entry = {"name": name, "label": CHECK_LABELS[name], "path": path}
         try:
-            r = await fetcher.fetch(f"https://{site.domain}{path}")
+            r = await fetcher.fetch(address + path)
             entry.update(status=r.status_code, ok=r.status_code < 400)
         except FetchError as exc:
             entry.update(status=None, ok=False, detail=exc.message)
@@ -112,7 +114,6 @@ def _pick_target(current: str, requested: str | None, available: list[str]) -> s
         return bool(p and p.patch is not None and p.branch == cur.branch
                     and (p.major, p.minor, p.patch) >= fixed and not p.suffix)
 
-    current_t = (cur.major, cur.minor, cur.patch)
     if requested:
         if not ok(requested):
             raise AppError(422, "invalid_target",
@@ -127,8 +128,7 @@ def _pick_target(current: str, requested: str | None, available: list[str]) -> s
             raise AppError(409, "no_fixed_version",
                            f"The host does not offer PHP {fmt(fixed)} or newer yet. Ask your host to add it.")
         target = max(candidates, key=lambda v: tuple(int(x) for x in v.split(".")))
-    t = parse_version(target)
-    if (t.major, t.minor, t.patch) <= current_t:
+    if parse_version(target).order <= cur.order:  # a test build (8.4.27RC1) comes before its release
         raise AppError(409, "already_patched", f"This site already runs PHP {current}, which includes the fix.")
     return target
 

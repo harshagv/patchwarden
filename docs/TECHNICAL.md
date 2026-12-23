@@ -80,16 +80,21 @@ Every error uses the shape `{"error": "<code>", "message": "<plain language>"}`.
 | `safe` | A supported branch at or above its fixed release (8.5.12 / 8.4.27 / 8.3.36) |
 | `patch_now` | A supported branch below its fixed release |
 | `must_migrate` | 8.1 or older (no official patch), or 8.2 within 90 days of its Dec 31, 2026 end of security support (patched or not) |
-| `unknown` | The version is hidden, only the branch is shown (e.g. `PHP/8.4`), the version is not in our table, or the site could not be reached. We never guess. |
+| `unknown` | The version is hidden, only the branch is shown (e.g. `PHP/8.4`), one reply names two different versions, the version is not in our table, or the site could not be reached. We never guess. |
 
 The version is read from `X-Powered-By`, then `Server`, then `X-PHP-Version`. If a distribution build string
 is found (for example `8.1.2-1ubuntu2.14`), the report adds a note that the host may have backported the fix.
+A test build comes before its release, as in PHP's own `version_compare`: `8.4.27RC1` is `patch_now`, not `safe`.
+If the address sends visitors on to another domain, a version that the address itself shows is the one that
+counts, and the report names the other domain. Only `www.` counts as the same site.
 
 **WordPress.** When the homepage looks like WordPress, the scanner lists the plugin and theme slugs that the
-page exposes, looks each one up on the WordPress.org API, and matches it against a WPScan-style feed
+page exposes (also with Bedrock's `/app/` folders), looks up the first 100 on the WordPress.org API within the
+scan's time limit, and matches every one against a WPScan-style feed
 (`WP_VULN_FEED_PATH`). The bundled feed in `src/patchwarden/data/wp_vuln_feed.json` is **demo data with made-up
-IDs**. The real WPScan API needs a paid token and is not used. If a plugin's version can't be seen, it is
-flagged as "check needed", never as "affected". These findings appear in their own section of the report and
+IDs**. The real WPScan API needs a paid token and is not used. If a plugin's version can't be seen, or
+the `?ver=` on its files is doubtful (WordPress's own version, a timestamp, or several values), it is flagged as
+"check needed", never as "affected". A version we do know, with no fixed release yet, is "affected". These findings appear in their own section of the report and
 do not change the PHP risk score.
 
 ### Demo sites
@@ -109,7 +114,9 @@ The scanner fetches addresses that users supply, from our server. Every hop (the
 - The host must resolve **only** to public addresses. Private, loopback, link-local (including
   169.254.169.254), CGNAT, multicast, reserved, documentation and IPv4-mapped/6to4 forms of those are refused,
   and so are `localhost`, `*.local`, `*.internal` and `*.home.arpa`. A mixed DNS answer (public + private) is refused.
-- The connection goes to the IP address we checked (Host header and TLS SNI keep the name), so DNS rebinding between check and connect does not work.
+- The connection goes to an IP address we checked (Host header and TLS SNI keep the name), so DNS rebinding between check and connect does not work. If it cannot connect, up to three more of the host's checked addresses are tried.
+- Every request has its own connection, so two sites on one IP address never share a TLS session. No cookies are kept between scans.
+- International names are looked up, sent and stored in their `xn--` form.
 - At most 3 redirects, a 10 s overall time limit, and a 1 MB body cap. Proxy environment variables are ignored.
 - A direct internal target is rejected with `400` and nothing is stored. If a public site redirects inward, the scan is stored as `unknown` with the reason.
 
@@ -308,7 +315,8 @@ This is for PHP 8.2 and older. 8.1 and older have no official patch, and 8.2 los
      automatic or for a developer; an effort bucket (small / medium / large); and the target version.
 
    No access token? Upload a zip of the code instead (multipart `file` + `site_id` + `from_version`). The zip
-   is read in memory with size limits and is never extracted or run. You get the breakage report and the
+   is read in memory with size limits and is never extracted or run; PHP files over 2 MB are not scanned, and
+   the plan names them. You get the breakage report and the
    plan; staging needs host access.
 2. **Staging** (`POST /api/migrations/{id}/staging`). This copies the site (files, database, PHP version) to a
    staging site. The first run checks that the copy works, then applies the automatic fixes on staging,
@@ -322,18 +330,24 @@ This is for PHP 8.2 and older. 8.1 and older have no official patch, and 8.2 los
    `signoff_required`**. With one, a Phase 2 patch job runs, with the sign-off as its approval record:
    backup → before-checks → **deploy the tested staging code** → switch PHP → restart → after-checks →
    automatic rollback (backup + old version) if anything fails. Only code files are copied. Production keeps
-   its own database and config files (`wp-config.php`, `.env`, and so on). If the staging code changed after
+   its own database and config files: known settings files by their path (`wp-config.php`, `.env`,
+   `LocalSettings.php`, `app/etc/env.php` and so on), and any file with written-out database credentials. If
+   such a file differs between staging and production, it is named before sign-off and in the promotion result. If the staging code changed after
    it was tested, promotion stops with nothing changed, and you test and sign off again. The production
    promotion record links to the same before/after report as a patch (`/dashboard/patches/{id}`).
 
-The breakage rules (`src/patchwarden/migration/rules.py`) cover the PHP 7.0 → 8.4 migration guides. Breaking
-changes include the `mysql_*` and `ereg*` functions, `create_function`, `each`, `get_magic_quotes_*`,
+The breakage rules (`src/patchwarden/migration/rules.py`) follow the PHP 7.0 → 8.4 migration guides, but not every
+extension that was unbundled along the way. Breaking
+changes include the `mysql_*`, `mssql_*`, `sybase_*` and `ereg*` functions and the others removed in 7.0,
+`mcrypt_*` (7.2), XML-RPC (8.0), `create_function`, `each`, `get_magic_quotes_*`,
 `money_format`, `__autoload`, `$s{0}` offsets, `(real)` / `(unset)` casts, `$php_errormsg`, `match` as a
 name, and IMAP being unbundled in 8.4. Deprecations to review include `strftime`, `mhash`,
 `FILTER_SANITIZE_STRING`, `utf8_encode`, `"${var}"`, `get_class()` with no arguments, implicitly nullable
 parameters, `E_STRICT` and `E_USER_ERROR`. Automatic fixes are limited to exact rewrites:
-`get_magic_quotes_gpc()` → `false`, `$s{0}` → `$s[0]`, `(real)` → `(float)`, `(unset) $x` → `null`,
-`Type $x = null` → `?Type $x = null`, and `"${v}"` → `"{$v}"`. Config files are never auto-edited. This is a
+`get_magic_quotes_gpc()` → `false`, `$s{0}` → `$s[0]`, `(real)` → `(float)`, `(unset) $x` → `null`
+(a cast on a function call is left to a developer), `Type $x = null` → `?Type $x = null` (`A|B $x = null` →
+`A|B|null $x = null`), and `"${v}"` → `"{$v}"`. Where a rewrite would not be exact, the line is only reported.
+Config files, and files with written-out database credentials, are never auto-edited. This is a
 static scan: it can't see behaviour that only shows up at runtime (dynamic properties, number-vs-string
 comparisons). That is what the staging checks and your own review of staging are for.
 
@@ -366,8 +380,9 @@ This is one product for WordPress owners: the Scanner, Patch and Watchdog behind
 4. In WordPress: Settings > Patchwarden, paste the key, then "Save and connect". Done.
 
 **The plugin** (`wordpress-plugin/patchwarden/`, written to WordPress coding standards):
-- **Reports** the PHP version, the WordPress version, plugins and themes (with versions, whether each is
-  active, and any update WordPress knows about). It reports when the key is saved and then twice a day by
+- **Reports** the PHP version, the WordPress version, plugins (must-use plugins too) and themes (with versions,
+  whether each is active, and any update WordPress knows about). WordPress cannot update must-use plugins, so
+  "Fix it" is never offered for them, nor for a flaw that has no fixed release yet. It reports when the key is saved and then twice a day by
   WP-Cron. It sends no users, content or settings.
 - **Runs only actions the owner approved**, which it pulls hourly. Patchwarden never connects into the site.
   It knows exactly two action kinds: update an installed plugin or theme from WordPress.org with
@@ -526,7 +541,7 @@ processes from forking the chain.
 
 - **Size limit:** up to `SCAN_BULK_MAX` domains (default 1,000) per list.
 - **Durable:** the list is a `bulk_scan` job on the same queue as patches.
-- **Resumes without duplicates:** domains are scanned in chunks of 25, and each chunk's scans commit
+- **Resumes without duplicates:** domains are scanned in chunks of 25, and each result commits
   together with the progress counter. A crash resumes where it stopped, with nothing scanned twice.
 - **Single domains** are still free and immediate (`201`), with or without an account.
 
@@ -536,8 +551,8 @@ processes from forking the chain.
 
 | Method | What to publish |
 | --- | --- |
-| DNS | TXT record `_patchwarden-challenge.<domain>` = `patchwarden-verification=<token>` |
-| File | `https://<domain>/.well-known/patchwarden-verification.txt` containing the token (fetched with the SSRF-safe fetcher) |
+| DNS | TXT record `_patchwarden-challenge.<domain>` = `patchwarden-verification=<token>` (for an international name, `<domain>` is the `xn--` form) |
+| File | `https://<domain>/.well-known/patchwarden-verification.txt` containing the token (fetched with the SSRF-safe fetcher). It must be on the domain itself: a redirect to another domain does not count. `http://` is used only if `https://` does not answer and the last good scan was over http |
 | Plugin | The WordPress plugin's first report from the site's own address verifies it automatically |
 
 `POST /api/sites/{id}/verification/check` looks for the token and says in plain words what it found.
@@ -828,12 +843,12 @@ set, a migration plan also runs real tools over the site's code, for the target 
 
 | Tool | What it adds to the plan | How it runs |
 |---|---|---|
-| `php -l` | Files that do not parse (step `tool:php-lint`) | 200 files per run |
+| `php -l` | Files that do not parse (step `tool:php-lint`) | 200 files per run, at most 2,000 per plan (the site's own code first) |
 | PHPStan (level 0, `phpVersion` = target) | Calls and constants the new version lacks (step `tool:phpstan`) | `analyse --error-format=json` |
 | Rector (`withPhpSets(phpXY)`) | The upgrade changes it proposes, as diffs (step `tool:rector`) | `process --dry-run --output-format=json` |
 
 Results are stored in `breakage.tools`. Their steps are added to `plan.fixes`, and the instant quote
-counts them. A missing or failing tool is reported (`unavailable`, `failed`, `timed_out`) and never
+counts them. A missing or failing tool is reported (`unavailable`, `failed`, `timed_out`, or `partial` when some files were not checked) and never
 blocks the plan. The tools only get the code files and their own config, never `composer.lock` or other
 files.
 
@@ -849,6 +864,7 @@ files.
 - `--read-only`
 - `--cap-drop ALL`
 - `--security-opt no-new-privileges`
+- a unique `--name`, so that a run which times out or writes more than 5 MB is removed, and only that container
 - `--user 65534:65534`
 - PID, memory and CPU limits
 - a small `noexec` `/tmp`

@@ -83,6 +83,27 @@ function patchwarden_plugin_slug( $file ) {
 }
 
 /**
+ * The installed folder name that a name from Patchwarden means, or '' when there is none or it is not clear which.
+ *
+ * Older Patchwarden servers send folder names in lower case ("divi" for "Divi"). If two installed names differ only in
+ * case, we do not guess.
+ *
+ * @param string $wanted    Name from the approved action.
+ * @param array  $installed Names as they are on this site.
+ * @return string
+ */
+function patchwarden_installed_name( $wanted, $installed ) {
+	$found = array();
+	foreach ( $installed as $name ) {
+		$name = (string) $name;
+		if ( 0 === strcasecmp( $name, $wanted ) && ! in_array( $name, $found, true ) ) {
+			$found[] = $name;
+		}
+	}
+	return ( 1 === count( $found ) ) ? $found[0] : '';
+}
+
+/**
  * What we report: versions and the plugin/theme inventory. No users, no content, no settings.
  *
  * @return array
@@ -105,6 +126,21 @@ function patchwarden_collect_report() {
 			'version'          => isset( $data['Version'] ) ? $data['Version'] : '',
 			'active'           => is_plugin_active( $file ),
 			'update_available' => $update,
+		);
+	}
+
+	// Must-use plugins run on every page, but get_plugins() does not list them. WordPress cannot update them either,
+	// so they are marked: Patchwarden never offers to.
+	$mu_plugins = function_exists( 'get_mu_plugins' ) ? get_mu_plugins() : array();
+	foreach ( $mu_plugins as $file => $data ) {
+		$plugins[] = array(
+			'slug'             => patchwarden_plugin_slug( $file ),
+			'file'             => $file,
+			'name'             => isset( $data['Name'] ) ? $data['Name'] : '',
+			'version'          => isset( $data['Version'] ) ? $data['Version'] : '',
+			'active'           => true,
+			'update_available' => '',
+			'must_use'         => true,
 		);
 	}
 
@@ -146,6 +182,11 @@ function patchwarden_send_report() {
 	$response = $client->request( 'POST', '/api/plugin/report', patchwarden_collect_report() );
 	if ( is_wp_error( $response ) ) {
 		patchwarden_set_status( false, $response->get_error_message() );
+		return false;
+	}
+	// A parked domain or a proxy page can answer 200 too. Only Patchwarden confirms that it received the report.
+	if ( ! isset( $response['received'] ) || true !== $response['received'] ) {
+		patchwarden_set_status( false, __( 'Something answered at the Patchwarden address, but it was not Patchwarden. Your site was not checked. We will try again later.', 'patchwarden' ) );
 		return false;
 	}
 	patchwarden_set_status( true, __( 'Connected. Your site was checked.', 'patchwarden' ) );
@@ -196,18 +237,25 @@ function patchwarden_run_actions() {
  * @return array ok, detail, version.
  */
 function patchwarden_update_component( $payload ) {
+	// The updater needs WP_Filesystem(), download_url() and unzip_file() from file.php, and does not load it itself.
+	// WordPress loads it on admin pages, but not under WP-Cron, where this runs.
+	if ( ! function_exists( 'WP_Filesystem' ) && is_readable( ABSPATH . 'wp-admin/includes/file.php' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+	}
 	require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 	if ( ! function_exists( 'get_plugins' ) ) {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 	}
 	$type = isset( $payload['type'] ) ? (string) $payload['type'] : '';
-	$slug = isset( $payload['slug'] ) ? sanitize_key( $payload['slug'] ) : '';
+	// Only ever compared with the names installed here; the updater gets the installed name.
+	$slug = ( isset( $payload['slug'] ) && is_string( $payload['slug'] ) ) ? $payload['slug'] : '';
 
 	if ( 'plugin' === $type ) {
 		$file    = isset( $payload['file'] ) ? (string) $payload['file'] : '';
 		$plugins = get_plugins();
-		// Only a plugin that is installed here, and whose folder matches the slug.
-		if ( ! isset( $plugins[ $file ] ) || patchwarden_plugin_slug( $file ) !== $slug ) {
+		// Only exactly the approved file, and only if its folder is the one installed folder that matches the slug.
+		$folder = patchwarden_installed_name( $slug, array_map( 'patchwarden_plugin_slug', array_keys( $plugins ) ) );
+		if ( ! isset( $plugins[ $file ] ) || '' === $folder || patchwarden_plugin_slug( $file ) !== $folder ) {
 			return array( 'ok' => false, 'detail' => 'That plugin is not installed on this site.' );
 		}
 		$upgrader = new Plugin_Upgrader( new Automatic_Upgrader_Skin() );
@@ -216,8 +264,9 @@ function patchwarden_update_component( $payload ) {
 		$plugins = get_plugins();
 		$version = isset( $plugins[ $file ]['Version'] ) ? $plugins[ $file ]['Version'] : '';
 	} elseif ( 'theme' === $type ) {
-		$theme = wp_get_theme( $slug );
-		if ( ! $theme->exists() ) {
+		// Themes with errors are included, so that a broken "divi" next to "Divi" is noticed.
+		$slug = patchwarden_installed_name( $slug, array_keys( wp_get_themes( array( 'errors' => null ) ) ) );
+		if ( '' === $slug || ! wp_get_theme( $slug )->exists() ) {
 			return array( 'ok' => false, 'detail' => 'That theme is not installed on this site.' );
 		}
 		$upgrader = new Theme_Upgrader( new Automatic_Upgrader_Skin() );

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, object_session
 from ...config import Settings
 from ...errors import AppError
 from ...models import AuditLog, Role, Scan, ScanBatch, Site, User
-from ...scanner.service import Scanner, TargetRejected, store_scan
+from ...scanner.service import Scanner, TargetRejected, domain_spellings, store_scan
 from ...security import access
 from ...security.auth import create_share_token, share_token_allows
 from ...security.ratelimit import client_ip, too_many
@@ -274,7 +274,8 @@ def claim_scan(scan_id: int, db: DbDep, settings: SettingsDep, user: CurrentUser
     from ...security import verification
 
     scan = _authorised_scan(db, scan_id, user, token, settings)
-    site = db.scalar(select(Site).where(Site.owner_id == user.id, Site.domain == scan.site.domain))
+    site = db.scalar(select(Site).where(Site.owner_id == user.id, Site.domain.in_(domain_spellings(scan.site.domain)))
+                     .order_by(Site.id))
     if site is None:
         site = Site(owner_id=user.id, domain=scan.site.domain, platform=scan.site.platform)
         db.add(site)

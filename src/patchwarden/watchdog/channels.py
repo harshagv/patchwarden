@@ -83,16 +83,19 @@ async def deliver(db: Session, vault: CredentialVault, fetcher: SafeFetcher, own
         q = q.where(NotificationChannel.id == only)
     for c in db.scalars(q):
         body = json.dumps(_payload(c.kind, text, event), separators=(",", ":"), sort_keys=True).encode()
-        headers = {"Content-Type": "application/json"}
-        if c.kind == "webhook" and c.secret_encrypted:
-            ts = str(int(time.time()))
-            headers.update({"X-Patchwarden-Timestamp": ts,
-                            "X-Patchwarden-Signature": sign(vault.decrypt(c.secret_encrypted), ts, body)})
         try:
+            headers = {"Content-Type": "application/json"}
+            if c.kind == "webhook" and c.secret_encrypted:
+                ts = str(int(time.time()))
+                headers.update({"X-Patchwarden-Timestamp": ts,
+                                "X-Patchwarden-Signature": sign(vault.decrypt(c.secret_encrypted), ts, body)})
             status = await fetcher.post_json(vault.decrypt(c.url_encrypted), body, headers)
             results[str(c.id)] = "ok" if 200 <= status < 300 else f"HTTP {status}"
         except FetchError as exc:
             results[str(c.id)] = exc.code
+        except Exception as exc:  # noqa: BLE001 - one odd channel must not stop the others, or the alert itself
+            results[str(c.id)] = "failed"
+            log.error("Alert channel %s (%s) raised %s", c.id, c.kind, type(exc).__name__)
         if results[str(c.id)] != "ok":
             log.warning("Alert channel %s (%s) delivery failed: %s", c.id, c.kind, results[str(c.id)])
     return results

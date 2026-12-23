@@ -9,10 +9,14 @@ so it produces the same before/after report as a patch.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
+import lzma
 import posixpath
+import struct
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +35,16 @@ from ..scanner.fetch import SafeFetcher
 from ..scanner.versions import FIXED_VERSIONS, fmt, parse_version
 from ..security import access
 from ..security.crypto import CredentialVault
-from .scanner import apply_auto_fixes, build_plan, code_hash, is_code, is_config, scan_files
+from .scanner import (
+    Codebase,
+    apply_auto_fixes,
+    build_plan,
+    code_hash,
+    is_code,
+    name_some,
+    scan_files,
+    split_for_promotion,
+)
 
 log = logging.getLogger(__name__)
 
@@ -55,37 +68,59 @@ def audit(db: Session, user_id: int | None, mig: Migration, action: str, **detai
 
 # --- inputs -------------------------------------------------------------------
 
-def read_zip(data: bytes) -> dict[str, str]:
-    """PHP files from an uploaded zip, read in memory with size limits; nothing is written or run."""
+# What zipfile raises for an archive or an entry it cannot read: damaged data (each compression method has its own
+# error) and names that are not in the encoding the zip says.
+_UNREADABLE = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, OSError, ValueError, struct.error)
+_WORDPRESS_FOLDERS = {"wp-content", "wp-includes", "wp-admin"}
+
+
+def read_zip(data: bytes) -> Codebase:
+    """PHP files from an uploaded zip, read in memory with size limits; nothing is written or run.
+    Files over the size limit for one file are named in `left_out`."""
     if len(data) > ZIP_MAX_BYTES:
         raise AppError(413, "too_large", "Please upload a zip of at most 20 MB (code only, no media).")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
         raise AppError(400, "invalid_zip", "That file is not a zip archive.") from None
+    except (*_UNREADABLE, NotImplementedError):
+        raise AppError(400, "invalid_zip", "We could not read that zip. Please make a new one and try again.") from None
     entries = [i for i in archive.infolist() if not i.is_dir()]
     if len(entries) > ZIP_MAX_FILES:
         raise AppError(413, "too_many_files", "That zip has too many files.")
     files: dict[str, str] = {}
+    too_large: list[str] = []
     total = 0
     for info in entries:
         path = posixpath.normpath(info.filename.replace("\\", "/")).lstrip("/")
-        if path.startswith("..") or not is_code(path):
-            continue
+        if path.startswith(("..", "__MACOSX/")) or not is_code(path):
+            continue  # __MACOSX/ is macOS Finder's: a binary "._name" twin of each file
         if info.file_size > ZIP_MAX_FILE:
+            too_large.append(path)
             continue
         total += info.file_size
         if total > ZIP_MAX_TOTAL:
             raise AppError(413, "too_large", "The code in that zip is too large to scan.")
-        with archive.open(info) as fh:
-            files[path] = fh.read(ZIP_MAX_FILE + 1)[:ZIP_MAX_FILE].decode("utf-8", errors="replace")
-    # A zip of a folder: drop the shared top-level folder name.
-    tops = {p.split("/", 1)[0] for p in files}
-    if len(tops) == 1 and all("/" in p for p in files):
+        try:
+            with archive.open(info) as fh:
+                files[path] = fh.read(ZIP_MAX_FILE + 1)[:ZIP_MAX_FILE].decode("utf-8", errors="replace")
+        except NotImplementedError:
+            raise AppError(400, "invalid_zip", "That zip uses a kind of compression we cannot read. Please make a new "
+                                               "one with the standard (Deflate) compression.") from None
+        except RuntimeError:  # zipfile's error for an encrypted entry
+            raise AppError(400, "invalid_zip", "That zip has a password. Please make one without a password.") from None
+        except _UNREADABLE:
+            raise AppError(400, "invalid_zip", "That zip is damaged. Please make or upload it again.") from None
+    # A zip of a folder: drop the shared top-level folder name, unless that name says what is in it.
+    tops = {p.split("/", 1)[0] for p in (*files, *too_large)}
+    if len(tops) == 1 and not tops & _WORDPRESS_FOLDERS and all("/" in p for p in (*files, *too_large)):
         files = {p.split("/", 1)[1]: t for p, t in files.items()}
+        too_large = [p.split("/", 1)[1] for p in too_large]
     if not files:
+        if too_large:
+            raise AppError(413, "too_large", "The PHP files in that zip are larger than 2 MB each, so we cannot scan them.")
         raise AppError(422, "no_php_files", "We found no PHP files in that zip.")
-    return files
+    return Codebase(files, too_large)
 
 
 def _pick_target(current: str, requested: str | None, available: list[str] | None) -> str:
@@ -140,15 +175,17 @@ async def create_migration(db: Session, *, site: Site, user: User, to_version: s
     except AdapterError as exc:
         raise AppError(502, exc.code, exc.message) from None
     target = _pick_target(current, to_version, available)
-    breakage = scan_files(files, current, target)
+    # In a thread, so that other requests are answered meanwhile. Only plain values go in, never the session.
+    breakage = await asyncio.to_thread(scan_files, files, current, target)
     plan = build_plan(breakage)
     if sandbox is not None:  # Rector, PHPStan and php -l in a sandbox (src/patchwarden/migration/sandbox.py)
-        from .sandbox import plan_additions, tool_scan
+        from .sandbox import plan_additions, plan_notes, tool_scan
 
         breakage["tools"] = await tool_scan(sandbox, files, target)
         extra = plan_additions(breakage["tools"])
         for n, step in enumerate(extra, start=len(plan["fixes"]) + 1):
             plan["fixes"].append({"step": n, "since": target, **step})
+        plan["steps"] += plan_notes(breakage["tools"])
     mig = Migration(site_id=site.id, from_version=current, to_version=target, breakage=breakage,
                     plan=plan, state=MigrationState.planned,
                     source="host" if uploaded is None else "upload")
@@ -158,6 +195,15 @@ async def create_migration(db: Session, *, site: Site, user: User, to_version: s
           errors=breakage["errors"], warnings=breakage["warnings"], effort=mig.plan["effort"])
     db.commit()
     return mig
+
+
+def _held_back_note(held: list[str]) -> str:
+    """For the owner: which code files a promotion leaves alone although staging has another version."""
+    return (f"Not copied to production, because they hold or seem to hold this site's own settings: {name_some(held)}. "
+            "Production's version differs from the one tested on staging.")
+
+
+_HELD_BACK_ADVICE = " If your developer changed code in them on staging, make the same change on production by hand"
 
 
 # --- staging ------------------------------------------------------------------
@@ -203,7 +249,8 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
             report.update(passed=passed, message=message, finished_at=now_iso())
             mig.staging_report = report
             mig.state = MigrationState.staging_passed if passed else MigrationState.staging_failed
-            audit(db, actor_id, mig, "migration.staging_tested", passed=passed, code_hash=report.get("code_hash"))
+            audit(db, actor_id, mig, "migration.staging_tested", passed=passed, code_hash=report.get("code_hash"),
+                  held_back=report.get("held_back", []))
             db.commit()
 
         try:
@@ -227,7 +274,7 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
             report["staging_domain"] = domain
 
             code = await staging.read_code()
-            changed, applied = apply_auto_fixes(code, mig.from_version, mig.to_version)
+            changed, applied = await asyncio.to_thread(apply_auto_fixes, code, mig.from_version, mig.to_version)
             if changed:
                 await staging.write_files(changed)
             report["auto_fixes"] = applied
@@ -239,8 +286,9 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
             version = await staging.php_version()
             checks = await run_checks(fetcher, _staging_site(mig.site, domain))
             code = await staging.read_code()
-            remaining = scan_files(code, mig.from_version, mig.to_version)
-            report.update(php_version=version, checks=checks, remaining=remaining, code_hash=code_hash(code))
+            remaining = await asyncio.to_thread(scan_files, code, mig.from_version, mig.to_version)
+            report.update(php_version=version, checks=checks, remaining=remaining,
+                          code_hash=await asyncio.to_thread(code_hash, code))
             failing = [c for c in checks if not c["ok"]]
             step("switch", version == mig.to_version, f"Staging runs PHP {version}.")
             step("checks", not failing, "All checks passed on staging." if not failing else
@@ -248,9 +296,16 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
             step("rescan", remaining["errors"] == 0,
                  "No breaking code left." if remaining["errors"] == 0 else
                  f"{remaining['errors']} breaking change(s) still need a developer fix on staging.")
+            prod_code = await prod.read_code()  # read-only
+            _deploy, held = await asyncio.to_thread(split_for_promotion, code, prod_code)
+            report["held_back"] = held
+            note = _held_back_note(held) + _HELD_BACK_ADVICE + " before you promote." if held else ""
+            if held:
+                step("held_back", True, note)
             passed = version == mig.to_version and not failing and remaining["errors"] == 0
             if passed:
-                finish(True, f"Staging passed on PHP {mig.to_version}. Check {domain} yourself, then sign off.")
+                finish(True, f"Staging passed on PHP {mig.to_version}. Check {domain} yourself, then sign off. "
+                             f"{note}".rstrip())
             else:
                 finish(False, "Staging is not ready yet. Fix the items listed on staging, then run the staging tests again.")
         except (AdapterError, AppError) as exc:
@@ -317,11 +372,14 @@ async def run_promotion(factory: sessionmaker[Session], settings: Settings, vaul
         def settle() -> None:
             db.refresh(job)
             ok = job.state == PatchState.succeeded
-            promotion.update(outcome=job.state.value, message=job.report.get("message"), finished_at=now_iso())
+            message = job.report.get("message")
+            if held := promotion.get("held_back"):
+                message = f"{message or ''} {_held_back_note(held)}{_HELD_BACK_ADVICE}.".lstrip()
+            promotion.update(outcome=job.state.value, message=message, finished_at=now_iso())
             mig.promotion = promotion
             mig.state = MigrationState.promoted if ok else MigrationState.promotion_failed
             audit(db, actor_id, mig, "migration.promoted" if ok else "migration.promotion_failed",
-                  patch_job_id=job.id, outcome=job.state.value)
+                  patch_job_id=job.id, outcome=job.state.value, held_back=promotion.get("held_back", []))
             db.commit()
 
         if resume and job.state != PatchState.running:
@@ -348,7 +406,7 @@ async def run_promotion(factory: sessionmaker[Session], settings: Settings, vaul
             if staging is None:
                 return stop("The staging site is gone, so there is nothing tested to promote. Nothing was changed.")
             staging_code = await staging[1].read_code()
-            if code_hash(staging_code) != (mig.staging_report or {}).get("code_hash"):
+            if await asyncio.to_thread(code_hash, staging_code) != (mig.staging_report or {}).get("code_hash"):
                 return stop("The staging code changed after it was tested and signed off. Nothing was changed. "
                             "Run the staging tests again and sign off again.", MigrationState.staging_failed)
             prod_code = await prod.read_code()
@@ -356,8 +414,10 @@ async def run_promotion(factory: sessionmaker[Session], settings: Settings, vaul
             return stop(exc.message + " Nothing was changed.")
 
         # Code only: production keeps its own database and config files.
-        deploy = {p: t for p, t in staging_code.items() if is_code(p) and not is_config(p) and prod_code.get(p) != t}
-        promotion["files"] = sorted(deploy)
+        deploy, held = await asyncio.to_thread(split_for_promotion, staging_code, prod_code)
+        promotion.update(files=sorted(deploy), held_back=held)
+        mig.promotion = dict(promotion)  # kept if the run is interrupted
+        db.commit()
         runner = PatchRunner(db, job, prod, fetcher, settings, actor_id, store)
         await runner.run_patch(deploy=deploy)
         settle()

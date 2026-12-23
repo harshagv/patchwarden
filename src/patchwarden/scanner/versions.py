@@ -29,7 +29,11 @@ LAST_DEAD_BRANCH = (8, 1)
 # even when it carries the PHP2Shell fix.
 MIGRATE_WINDOW_DAYS = 90
 
-_VERSION_RE = re.compile(r"(?<![\d.])(\d+)\.(\d+)(?:\.(\d+))?([^\s,;()]*)")
+# A number of more than six digits is not part of a PHP version: such text is unreadable, not a version.
+_VERSION_RE = re.compile(r"(?<![\d.])(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6})(?!\d)|(?!\.?\d))([^\s,;()]*)")
+# Test builds: 8.4.27RC1, 8.4.27-dev, 8.4.27alpha1, 8.4.27~rc1-1. PHP orders them before the release itself.
+_PRE_RELEASE_RE = re.compile(r"[-_.~+]?(?:dev|alpha|beta|rc)(?![a-z])", re.IGNORECASE)
+MAX_VERSION_CHARS = 64  # scans.detected_version and watch_checks.detected_version
 
 
 @dataclass(frozen=True)
@@ -43,9 +47,18 @@ class PhpVersion:
     def branch(self) -> tuple[int, int]:
         return (self.major, self.minor)
 
+    @property
+    def pre_release(self) -> bool:
+        return _PRE_RELEASE_RE.match(self.suffix) is not None
+
+    @property
+    def order(self) -> tuple[int, int, int, int]:
+        """For comparing releases: a test build comes before the release it leads to (php.net, version_compare)."""
+        return (self.major, self.minor, self.patch or 0, 0 if self.pre_release else 1)
+
     def __str__(self) -> str:
         core = f"{self.major}.{self.minor}" + (f".{self.patch}" if self.patch is not None else "")
-        return core + self.suffix
+        return (core + self.suffix)[:MAX_VERSION_CHARS]
 
 
 def parse_version(text: str) -> PhpVersion | None:
@@ -104,12 +117,15 @@ def assess(version: PhpVersion | None, *, today: date | None = None) -> Assessme
         )
 
     notes: list[str] = []
-    if version.suffix.startswith(("-", "+", "~")):
+    if version.pre_release:
+        notes.append(f"This is a test build, made before the final PHP {version.major}.{version.minor}.{version.patch} "
+                     "release. Websites should run a final release.")
+    elif version.suffix.startswith(("-", "+", "~")):
         notes.append(
             "This looks like a Linux distribution build. Your host may have backported the fix "
             "without changing the version number; an inside check can confirm."
         )
-    patched = (version.major, version.minor, version.patch) >= fixed
+    patched = version.order >= (*fixed, 1)
 
     eol = SECURITY_EOL.get(branch)
     if eol is not None and (eol - today).days <= MIGRATE_WINDOW_DAYS:

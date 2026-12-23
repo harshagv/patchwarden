@@ -41,13 +41,15 @@ from ..models import (
     WatchCheck,
 )
 from ..scanner.detect import WpComponent
-from ..scanner.versions import assess, parse_version
+from ..scanner.fetch import ascii_host
+from ..scanner.versions import FIXED_VERSIONS, assess, parse_version
 from ..scanner.wordpress import VulnFeed
 from ..watchdog import service as wd
 
 KEY_PREFIX = "pw_"
 PANEL_METHODS = (AccessMethod.cpanel, AccessMethod.plesk)
 REPORT_FRESH = timedelta(hours=48)
+MAX_COMPONENTS = 5000  # more than a 512 KB report of real plugins and themes can hold
 SEVERITY_POINTS = {"critical": 25, "high": 15, "medium": 8, "low": 4}
 
 
@@ -100,16 +102,37 @@ def _clean(value: Any, limit: int = 200) -> str:
     return str(value or "")[:limit]
 
 
+def _bare_host(host: str) -> str:
+    return ascii_host(host).removeprefix("www.")
+
+
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    try:
+        return _bare_host(urlsplit(url).hostname or "")
+    except ValueError:
+        return ""
+
+
+def _reported_items(report: dict) -> list[tuple[str, dict]]:
+    """Every plugin and theme in the report. A report is taken whole or refused, never cut short."""
+    out = []
+    for kind in ("plugin", "theme"):
+        items = report.get(f"{kind}s") or []
+        if not isinstance(items, list):
+            raise AppError(422, "invalid_report", "The plugin sent a report we could not read.")
+        out += [(kind, i) for i in items if isinstance(i, dict) and i.get("slug")]
+    if len(out) > MAX_COMPONENTS:
+        raise AppError(413, "too_large", f"The report lists more than {MAX_COMPONENTS} plugins and themes, so we did not check it.")
+    return out
 
 
 async def ingest_report(db: Session, key: PluginKey, report: dict, feed: VulnFeed,
                         watchdog: wd.Watchdog | None, now: datetime | None = None) -> Scan:
     now = now or utcnow()
     site = key.site
-    if _host(_clean(report.get("site_url"), 500)) != site.domain.removeprefix("www."):
+    if _host(_clean(report.get("site_url"), 500)) != _bare_host(site.domain):
         raise AppError(409, "site_mismatch", "This key belongs to a different site. Paste the key for this site.")
+    items = _reported_items(report)
     # The plugin runs on this domain with this site's key: that proves control of the site.
     from ..security.verification import mark_verified
     mark_verified(db, site, "plugin", None)
@@ -119,20 +142,21 @@ async def ingest_report(db: Session, key: PluginKey, report: dict, feed: VulnFee
         raise AppError(422, "invalid_report", "The plugin's report did not include a PHP version.")
 
     components, inventory = [], {"plugins": [], "themes": []}
-    for kind, items in (("plugin", report.get("plugins")), ("theme", report.get("themes"))):
-        for item in (items or [])[:500]:
-            if not isinstance(item, dict) or not item.get("slug"):
-                continue
-            entry = {"slug": _clean(item["slug"], 100).lower(), "name": _clean(item.get("name")),
-                     "version": _clean(item.get("version"), 32) or None, "active": bool(item.get("active")),
-                     "update_available": _clean(item.get("update_available"), 32) or None}
-            if kind == "plugin":
-                entry["file"] = _clean(item.get("file"), 200)
-            inventory[f"{kind}s"].append(entry)
-            comp = WpComponent(kind, entry["slug"], entry["version"])
-            components.append({"type": kind, "slug": comp.slug, "name": entry["name"], "version": entry["version"],
-                               "active": entry["active"], "update_available": entry["update_available"],
-                               "file": entry.get("file"), "vulnerabilities": feed.match(comp)})
+    for kind, item in items:
+        # `slug` is for matching (the feed is in lower case); `folder` is the name on disk, which WordPress needs exactly.
+        folder = _clean(item["slug"], 255)
+        entry = {"slug": folder[:100].lower(), "folder": folder, "name": _clean(item.get("name")),
+                 "version": _clean(item.get("version"), 32) or None, "active": bool(item.get("active")),
+                 "update_available": _clean(item.get("update_available"), 32) or None}
+        if kind == "plugin":
+            entry["file"] = _clean(item.get("file"), 200)
+            entry["must_use"] = item.get("must_use") is True
+        inventory[f"{kind}s"].append(entry)
+        comp = WpComponent(kind, entry["slug"], entry["version"])
+        components.append({"type": kind, "slug": comp.slug, "folder": folder, "name": entry["name"],
+                           "version": entry["version"], "active": entry["active"],
+                           "update_available": entry["update_available"], "file": entry.get("file"),
+                           "must_use": entry.get("must_use", False), "vulnerabilities": feed.match(comp)})
 
     a = assess(parsed)
     findings = {
@@ -192,9 +216,51 @@ def set_wp_guard(db: Session, site: Site, user: User, enabled: bool) -> None:
     db.commit()
 
 
+def _components(scan: Scan | None) -> list[dict]:
+    return ((scan.findings or {}).get("wordpress") or {}).get("components", []) if scan else []
+
+
+def _can_update(c: dict, v: dict) -> bool:
+    """There is a fixed release, and WordPress's own updater can install it (it cannot update must-use plugins)."""
+    return v["status"] == "affected" and bool(v["fixed_in"]) and not c.get("must_use")
+
+
 def fixable_components(scan: Scan | None) -> list[dict]:
-    comps = ((scan.findings or {}).get("wordpress") or {}).get("components", []) if scan else []
-    return [c for c in comps if any(v["status"] == "affected" for v in c.get("vulnerabilities", []))]
+    return [c for c in _components(scan) if any(_can_update(c, v) for v in c.get("vulnerabilities", []))]
+
+
+def _component_advice(c: dict, v: dict, see_inside: str | None) -> str:
+    """What the owner should do about one flaw. `see_inside`: how to let us see versions, when we cannot yet."""
+    if v["status"] != "affected" and see_inside:
+        return see_inside
+    where = ("the wp-content/mu-plugins folder" if c.get("must_use") else
+             "WordPress (Plugins)" if c["type"] == "plugin" else "WordPress (Appearance > Themes)")
+    if v["status"] != "affected":
+        then = f"Update it if it is older than {v['fixed_in']}." if v["fixed_in"] else \
+            "There is no fixed version yet, so remove or replace it if you can."
+        return f"We cannot tell which version is installed. Check it in {where}. {then}"
+    if not v["fixed_in"]:
+        return f"There is no fixed version yet. Remove it from {where}, or replace it with another {c['type']}."
+    if c.get("must_use"):
+        return (f"Update it to {v['fixed_in']} or newer. WordPress cannot update this kind of plugin, so ask your developer "
+                f"or host to replace the file in {where}.")
+    return f"Update it to {v['fixed_in']} or newer. Fix it can do this through the plugin, after you approve."
+
+
+def _unknown_php(version: str | None, see_inside: str | None) -> dict:
+    """The fix-list line for a PHP version we cannot score: not seen, seen only in part, or not in our table."""
+    parsed = parse_version(version or "")
+    if parsed is None:
+        what, fix = "We cannot see which PHP version your site runs.", see_inside
+    elif parsed.branch not in FIXED_VERSIONS:
+        what = f"Your PHP ({version}) is not in our table yet, so we cannot tell if it is safe."
+        fix = None
+    elif parsed.patch is None:
+        what = f"We can see that your site runs PHP {version}, but not the exact release, so we cannot tell if it is safe."
+        fix = see_inside
+    else:
+        what, fix = f"We cannot tell if your PHP ({version}) is safe.", see_inside
+    return {"what": what, "fix": fix or "Ask your host whether this PHP has the latest security fixes.", "fixable": False}
 
 
 def safety(db: Session, site: Site) -> dict:
@@ -205,6 +271,11 @@ def safety(db: Session, site: Site) -> dict:
     score, fixes = 100, []
     risk = scan.risk if scan else Risk.unknown
     version = scan.detected_version if scan else None
+    connected = key is not None and key.last_seen_at is not None
+    from_plugin = scan is not None and scan.scanned_url.startswith("plugin://")
+    see_inside = (None if from_plugin else
+                  "The Patchwarden plugin has not reported lately. Check in WordPress that it is active." if connected else
+                  "Install the Patchwarden plugin and paste your key, so we can check from the inside.")
     if risk == Risk.patch_now:
         score -= 40
         fixes.append({"what": f"Your PHP ({version}) has the serious flaw that lets attackers take over websites.",
@@ -216,28 +287,24 @@ def safety(db: Session, site: Site) -> dict:
                       "fix": "Your site needs to move to a newer PHP. Press Fix it to plan the move.", "fixable": True})
     elif risk == Risk.unknown:
         score -= 15
-        fixes.append({"what": "We cannot see which PHP version your site runs.",
-                      "fix": "Install the Patchwarden plugin and paste your key, so we can check from the inside.",
-                      "fixable": False})
-    comps = ((scan.findings or {}).get("wordpress") or {}).get("components", []) if scan else []
-    for c in comps:
+        fixes.append(_unknown_php(version, see_inside))
+    for c in _components(scan):
         for v in c.get("vulnerabilities", []):
             name = c.get("name") or c["slug"]
             if v["status"] == "affected":
                 score -= SEVERITY_POINTS.get(v["severity"], 8)
                 fixes.append({"what": f"The {c['type']} \"{name}\" has a known security problem.",
-                              "fix": f"Update it to {v['fixed_in'] or 'the latest version'} or newer. Fix it can do this through the plugin, after you approve.",
-                              "fixable": True})
+                              "fix": _component_advice(c, v, see_inside), "fixable": _can_update(c, v)})
             else:
                 score -= 3
                 fixes.append({"what": f"The {c['type']} \"{name}\" may have a known security problem.",
-                              "fix": "Install the Patchwarden plugin so we can see its version.", "fixable": False})
+                              "fix": _component_advice(c, v, see_inside), "fixable": False})
     if not monitored:
         score -= 10
         fixes.append({"what": "Nobody is watching this site for new risks.",
                       "fix": "Turn on WordPress Guard: we check every day and tell you the day a new risk appears.",
                       "fixable": False})
-    if key is None or key.last_seen_at is None:
+    if not connected:
         fixes.append({"what": "The Patchwarden plugin is not connected yet.",
                       "fix": "Download the plugin, upload it in WordPress (Plugins > Add New > Upload), and paste your key.",
                       "fixable": False})
@@ -247,7 +314,7 @@ def safety(db: Session, site: Site) -> dict:
         "grade": "Good" if score >= 85 else "Needs attention" if score >= 60 else "At risk",
         "php_version": version, "risk": risk.value,
         "checked_at": scan.created_at.isoformat() if scan else None,
-        "evidence": "plugin" if scan and scan.scanned_url.startswith("plugin://") else ("outside scan" if scan else None),
+        "evidence": "plugin" if from_plugin else ("outside scan" if scan else None),
         "fixes": fixes,
         "fixable": any(i["fixable"] for i in fixes),
         "monitored": monitored,
@@ -275,8 +342,9 @@ async def fix_it(db: Session, site: Site, user: User, *, vault, world) -> dict:
 
     components = fixable_components(scan)
     key = active_key(db, site)
-    updates = [{"type": c["type"], "slug": c["slug"], "file": c.get("file"), "from_version": c.get("version"),
-                "fixed_in": next(v["fixed_in"] for v in c["vulnerabilities"] if v["status"] == "affected")}
+    updates = [{"type": c["type"], "slug": c.get("folder") or c["slug"], "file": c.get("file"),
+                "from_version": c.get("version"),
+                "fixed_in": next(v["fixed_in"] for v in c["vulnerabilities"] if _can_update(c, v))}
                for c in components] if key is not None and key.last_seen_at is not None else []
 
     if risk == Risk.patch_now:
@@ -302,6 +370,8 @@ async def fix_it(db: Session, site: Site, user: User, *, vault, world) -> dict:
         db.commit()
     elif components:
         raise AppError(409, "plugin_needed", "Connect the Patchwarden plugin first, so it can update the affected plugins for you.")
+    elif any(v["status"] == "affected" for c in _components(scan) for v in c.get("vulnerabilities", [])):
+        raise AppError(409, "nothing_to_fix", "There is no update we can run for you. The fix list says what you can do.")
     else:
         raise AppError(409, "nothing_to_fix", "There is nothing to fix right now. We will tell you if that changes.")
     return {"kind": "patch", "id": job.id, "url": f"/dashboard/patches/{job.id}"}

@@ -38,7 +38,7 @@ from ..models import (
 )
 from ..patch.adapters import AdapterError
 from ..patch.service import build_adapter
-from ..scanner.service import Scanner, TargetRejected
+from ..scanner.service import Scanner, TargetRejected, site_address
 from ..scanner.versions import assess, parse_version
 from ..security.crypto import CredentialVault
 from . import channels
@@ -57,6 +57,7 @@ TRANSITIONS = {
 }
 RISK_RANK = {Risk.safe: 0, Risk.unknown: 0, Risk.patch_now: 2, Risk.must_migrate: 3}
 RISK_SEVERITY = {Risk.patch_now: "critical", Risk.must_migrate: "high"}
+CHECK_FAILED = {"error": "check_failed", "message": "Something went wrong on our side while checking this site."}
 VERSION_CHECK_EVERY = timedelta(hours=23)  # "daily", with slack for scheduler drift
 
 
@@ -213,21 +214,28 @@ class Watchdog:
     # 1. version checks: fetched in parallel, written in order
 
     async def _read_version(self, site: Site):
+        """(scan outcome, None), or (None, why not). Never raises: the other sites are still to be checked."""
         try:
-            outcome = await self.scanner.scan(site.domain)
+            outcome = await self.scanner.scan(site_address(site))
         except TargetRejected as exc:
             return None, {"error": exc.code, "message": exc.message}
+        except Exception as exc:  # noqa: BLE001
+            log.error("Version check of site %s failed: %s", site.id, type(exc).__name__)
+            return None, CHECK_FAILED
         if outcome.detected_version is None and site.credentials:
             # Hidden from outside: ask the host (read-only) if the owner gave us access.
             try:
                 adapter = build_adapter(site, self.vault, self.world)
-                version = await adapter.php_version()
-                a = assess(parse_version(version))
-                outcome.detected_version, outcome.risk = version, a.risk
-                outcome.findings.update(version_source="inside", summary=a.summary, next_step=a.next_step,
-                                        fixed_version=a.fixed_version)
+                version = parse_version(await adapter.php_version())
+                if version is not None:
+                    a = assess(version)
+                    outcome.detected_version, outcome.risk = str(version), a.risk
+                    outcome.findings.update(version_source="inside", summary=a.summary, next_step=a.next_step,
+                                            fixed_version=a.fixed_version)
             except (AppError, AdapterError):
                 pass
+            except Exception as exc:  # noqa: BLE001 - the outside result still stands
+                log.error("Inside version check of site %s failed: %s", site.id, type(exc).__name__)
         return outcome, None
 
     async def run_version_checks(self, now: datetime | None = None, *, site_ids: list[int] | None = None,
@@ -238,38 +246,58 @@ class Watchdog:
             for site in self.monitored_sites(db, site_ids):
                 last = self.last_version_check(db, site)
                 if force or last is None or now - last.created_at >= VERSION_CHECK_EVERY:
-                    _ = site.credentials  # load now: the parallel part below does no database work
-                    due.append((site, last))
+                    _ = site.credentials  # load now, not while the sites are being read
+                    due.append((site, site.id, last))
             limit = asyncio.Semaphore(max(1, self.settings.watchdog_concurrency))
 
             async def read(site: Site):
                 async with limit:
                     return await self._read_version(site)
 
-            results = await asyncio.gather(*(read(site) for site, _ in due))
-            for (site, last), (outcome, error) in zip(due, results):
-                scan = None
-                if outcome is not None:
-                    scan = Scan(site_id=site.id, detected_version=outcome.detected_version, risk=outcome.risk,
-                                raw_headers=outcome.raw_headers, scanned_url=outcome.scanned_url,
-                                findings={**outcome.findings, "source": "watchdog"}, created_at=now)
-                    db.add(scan)
-                    db.flush()
-                check = WatchCheck(site_id=site.id, kind="version", scan_id=scan.id if scan else None,
-                                   detected_version=scan.detected_version if scan else None,
-                                   risk=scan.risk if scan else Risk.unknown,
-                                   detail=error or {"version_source": outcome.findings.get("version_source")},
-                                   created_at=now)
-                db.add(check)
-                self.count(db, site.id, now, version=1)
-                db.flush()
-                if scan is not None:
-                    await self._risk_alert(db, site, scan, last, check, now)
-                    # New advisories were matched when they arrived; a changed version needs a fresh match.
-                    if last is None or last.detected_version != scan.detected_version:
-                        await self._match_site(db, site, scan.detected_version, now)
-                db.commit()
+            results = await asyncio.gather(*(read(site) for site, _, _ in due))
+            for (site, site_id, last), (outcome, error) in zip(due, results):
+                try:
+                    await self._store_check(db, site, last, outcome, error, now)
+                except Exception as exc:  # noqa: BLE001 - one site's trouble stays with that site
+                    db.rollback()
+                    log.error("Storing the version check of site %s failed: %s", site_id, type(exc).__name__)
+                    self._store_failed_check(db, site_id, now)
         return len(due)
+
+    async def _store_check(self, db: Session, site: Site, last: WatchCheck | None, outcome, error: dict | None,
+                           now: datetime) -> None:
+        """One site's result and its alerts, committed together."""
+        scan = None
+        if outcome is not None:
+            scan = Scan(site_id=site.id, detected_version=outcome.detected_version, risk=outcome.risk,
+                        raw_headers=outcome.raw_headers, scanned_url=outcome.scanned_url,
+                        findings={**outcome.findings, "source": "watchdog"}, created_at=now)
+            db.add(scan)
+            db.flush()
+        check = WatchCheck(site_id=site.id, kind="version", scan_id=scan.id if scan else None,
+                           detected_version=scan.detected_version if scan else None,
+                           risk=scan.risk if scan else Risk.unknown,
+                           detail=error or {"version_source": outcome.findings.get("version_source")},
+                           created_at=now)
+        db.add(check)
+        self.count(db, site.id, now, version=1)
+        db.flush()
+        if scan is not None:
+            await self._risk_alert(db, site, scan, last, check, now)
+            # New advisories were matched when they arrived; a changed version needs a fresh match.
+            if last is None or last.detected_version != scan.detected_version:
+                await self._match_site(db, site, scan.detected_version, now)
+        db.commit()
+
+    def _store_failed_check(self, db: Session, site_id: int, now: datetime) -> None:
+        """An honest "we could not check it", so that the site does not look checked and fine."""
+        try:
+            db.add(WatchCheck(site_id=site_id, kind="version", risk=Risk.unknown, detail=CHECK_FAILED, created_at=now))
+            self.count(db, site_id, now, version=1)
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 - for example, the site was deleted meanwhile
+            db.rollback()
+            log.error("Could not record the failed check of site %s: %s", site_id, type(exc).__name__)
 
     async def _risk_alert(self, db: Session, site: Site, scan: Scan, last: WatchCheck | None, check: WatchCheck,
                           now: datetime) -> None:
@@ -304,6 +332,9 @@ class Watchdog:
                 except FeedError as exc:
                     log.warning("Watchdog feed %s skipped: %s", source.name, exc)
                     continue  # cursor not moved: the next poll retries the same window
+                except Exception as exc:  # noqa: BLE001 - an unexpected answer from one feed must not stop the others
+                    log.error("Watchdog feed %s failed: %s", source.name, type(exc).__name__)
+                    continue
                 changed |= self._store_advisories(db, advisories, now)
                 if cursor is None:
                     db.add(FeedCursor(name=source.name, value=now.isoformat()))
@@ -374,23 +405,27 @@ class Watchdog:
                 versions[site.id] = last.detected_version if last else None
                 self.count(db, site.id, now, cve=1)
             advisories = list(db.scalars(select(Advisory).where(Advisory.id.in_(advisory_ids)))) if advisory_ids else []
+            db.commit()  # the counters: a site that fails below must not undo them
             affected_cache: dict[tuple[str, str], bool] = {}
-            for site in sites:
-                version = versions[site.id]
+            for site_id, version in versions.items():
                 if not version:
                     continue
-                hits = []
-                for adv in advisories:
-                    key = (adv.id, version)
-                    if key not in affected_cache:
-                        affected_cache[key] = version_affected(version, adv.affected)
-                    if affected_cache[key] and await self._advisory_alert(db, site, version, adv, now):
-                        hits.append(adv.id)
-                if hits:  # a check record only when something was found
-                    db.add(WatchCheck(site_id=site.id, kind="cve", detected_version=version,
-                                      detail={"matched": hits}, created_at=now))
-                created += len(hits)
-            db.commit()
+                try:
+                    site, hits = db.get(Site, site_id), []
+                    for adv in advisories:
+                        key = (adv.id, version)
+                        if key not in affected_cache:
+                            affected_cache[key] = version_affected(version, adv.affected)
+                        if affected_cache[key] and await self._advisory_alert(db, site, version, adv, now):
+                            hits.append(adv.id)
+                    if hits:  # a check record only when something was found
+                        db.add(WatchCheck(site_id=site_id, kind="cve", detected_version=version,
+                                          detail={"matched": hits}, created_at=now))
+                        db.commit()
+                    created += len(hits)
+                except Exception as exc:  # noqa: BLE001 - one site's trouble stays with that site
+                    db.rollback()
+                    log.error("Matching advisories for site %s failed: %s", site_id, type(exc).__name__)
         return created
 
     async def match_all(self, now: datetime | None = None) -> int:
@@ -459,11 +494,11 @@ class Watchdog:
 
     async def tick(self, now: datetime | None = None) -> None:
         """Hourly job: version checks for sites that are due, then a feed poll."""
-        try:
-            await self.run_version_checks(now)
-            await self.poll_feeds(now)
-        except Exception as exc:  # noqa: BLE001 - a scheduler job must not die silently
-            log.error("Watchdog tick failed: %s", type(exc).__name__)
+        for job in ("run_version_checks", "poll_feeds"):
+            try:
+                await getattr(self, job)(now)
+            except Exception as exc:  # noqa: BLE001 - a scheduler job must not die silently, or stop the next one
+                log.error("Watchdog tick, %s failed: %s", job, type(exc).__name__)
 
     async def send_digests(self, now: datetime | None = None) -> int:
         """Daily: one message per owner with the lower-priority alerts not yet sent."""

@@ -52,6 +52,15 @@ def composer_components(lock_text: str) -> list[dict]:
     return out
 
 
+def _unique(ref: str, used: set[str]) -> str:
+    """bom-ref values must be unique in one BOM (CycloneDX 1.5). A later twin gets #2, #3, ..."""
+    candidate, n = ref, 2
+    while candidate in used:
+        candidate, n = f"{ref}#{n}", n + 1
+    used.add(candidate)
+    return candidate
+
+
 def _severity(value: str | None) -> str:
     v = (value or "unknown").lower()
     return v if v in SEVERITIES else "unknown"
@@ -62,6 +71,7 @@ def build(db: Session, site: Site, *, composer_lock: str | None = None, now: dat
     scan = _latest_scan(db, site)
     components: list[dict] = []
     vulns: list[dict] = []
+    refs = {"site", "php", "wordpress"}  # every bom-ref in use
 
     php_version = next((s.detected_version for s in db.scalars(
         select(Scan).where(Scan.site_id == site.id, Scan.detected_version.is_not(None))
@@ -91,12 +101,17 @@ def build(db: Session, site: Site, *, composer_lock: str | None = None, now: dat
         if wp.get("core_version"):
             components.append({"type": "application", "bom-ref": "wordpress", "name": "wordpress",
                                "version": wp["core_version"], "purl": f"pkg:generic/wordpress@{wp['core_version']}"})
-        for c in wp.get("components", []):
+        found = wp.get("components", [])
+        ordinary = {(c.get("type", "plugin"), c.get("slug")) for c in found if not c.get("must_use")}
+        for c in found:
             kind, slug = c.get("type", "plugin"), c.get("slug")
             version = c.get("version") or c.get("version_hint")
             if not slug:
                 continue
             ref = f"wordpress-{kind}:{slug}"
+            if c.get("must_use") and (kind, slug) in ordinary:
+                ref += ":must-use"  # the ordinary plugin of that name keeps its reference
+            ref = _unique(ref, refs)
             comp = {"type": "library", "bom-ref": ref, "group": f"wordpress-{kind}", "name": slug,
                     "purl": f"pkg:generic/wordpress-{kind}/{slug}" + (f"@{version}" if version else "")}
             if version:
@@ -104,7 +119,7 @@ def build(db: Session, site: Site, *, composer_lock: str | None = None, now: dat
             components.append(comp)
             for hit in c.get("vulnerabilities", []):
                 vid = hit.get("cve") or hit.get("id")
-                vulns.append({"bom-ref": f"vuln:{vid}:{ref}", "id": vid, "source": {"name": "Patchwarden WordPress feed"},
+                vulns.append({"bom-ref": _unique(f"vuln:{vid}:{ref}", refs), "id": vid, "source": {"name": "Patchwarden WordPress feed"},
                               "ratings": [{"severity": _severity(hit.get("severity"))}],
                               "description": hit.get("title", ""), "affects": [{"ref": ref}],
                               **({"recommendation": f"Update {slug} to {hit['fixed_in']} or newer."}
@@ -112,7 +127,10 @@ def build(db: Session, site: Site, *, composer_lock: str | None = None, now: dat
                               "properties": [{"name": "patchwarden:status", "value": hit.get("status", "affected")}]})
 
     if composer_lock:
-        components += composer_components(composer_lock)
+        packages = composer_components(composer_lock)
+        for package in packages:
+            package["bom-ref"] = _unique(package["bom-ref"], refs)
+        components += packages
 
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,

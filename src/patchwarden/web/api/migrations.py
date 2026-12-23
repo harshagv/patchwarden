@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from fastapi import APIRouter, BackgroundTasks, Request
@@ -69,7 +70,7 @@ async def create_migration(request: Request, db: DbDep, user: CurrentUser) -> di
                                     to_version=str(form.get("to_version") or "") or None)
         except (ValueError, ValidationError):
             raise AppError(422, "invalid_request", "Send site_id with the zip.") from None
-        uploaded = service.read_zip(await upload.read(service.ZIP_MAX_BYTES + 1))
+        uploaded = await asyncio.to_thread(service.read_zip, await upload.read(service.ZIP_MAX_BYTES + 1))
         from_version = str(form.get("from_version") or "")[:32] or None
     else:
         try:

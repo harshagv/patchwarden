@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session
 from ...errors import AppError
 from ...models import AccessMethod, AuditLog, Credential, CredentialKind, Platform, Role, Site, User
 from ...patch.adapters import CREDENTIAL_FOR_METHOD, METHOD_FOR_CREDENTIAL
-from ...scanner.fetch import FetchError, normalise_target
+from ...scanner.fetch import MAX_HOST_CHARS, FetchError, normalise_target
+from ...scanner.service import domain_spellings, host_of
 from ...security import access
 from ...security.crypto import CredentialVault
 from ..deps import CurrentUser, DbDep
@@ -85,18 +86,30 @@ def site_json(site: Site, *, history: bool = False) -> dict:
 
 
 def _domain(raw: str) -> str:
+    """The spelling a scan stores too: lower case, international names in their xn-- form."""
     try:
-        host = httpx.URL(normalise_target(raw)).host.rstrip(".").lower()
+        url = normalise_target(raw)
+        _ = httpx.URL(url).host  # decodes an xn-- name: a malformed one raises here
+        host = host_of(url)
     except (FetchError, httpx.InvalidURL, ValueError):
         host = ""
-    if not host:
+    if not host or "%" in host or len(host) > MAX_HOST_CHARS:
         raise AppError(422, "invalid_domain", "That does not look like a website address.")
     return host
 
 
+def already_added(db: Session, user: User, domain: str) -> bool:
+    """Whether the user has this site, also when it was stored in Unicode before."""
+    return db.scalar(select(Site.id).where(Site.owner_id == user.id,
+                                           Site.domain.in_(domain_spellings(domain))).limit(1)) is not None
+
+
 @router.post("", status_code=201)
 def create_site(body: SiteIn, db: DbDep, user: CurrentUser) -> dict:
-    site = Site(owner_id=user.id, domain=_domain(body.domain), platform=body.platform,
+    domain = _domain(body.domain)
+    if already_added(db, user, domain):
+        raise AppError(409, "site_exists", "You have already added this site.")
+    site = Site(owner_id=user.id, domain=domain, platform=body.platform,
                 check_paths=check_paths(body.login_path, body.form_path))
     db.add(site)
     try:

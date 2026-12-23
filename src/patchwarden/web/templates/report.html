@@ -50,9 +50,9 @@
           {% else %}
             {% for v in c.vulnerabilities %}
               {% if v.status == "affected" %}
-              <li><strong>{{ name }}</strong> ({{ c.type }}): has a known security problem ({{ v.severity }}). Update it to {{ v.fixed_in }} or newer.</li>
+              <li><strong>{{ name }}</strong> ({{ c.type }}): has a known security problem ({{ v.severity }}). {% if v.fixed_in %}Update it to {{ v.fixed_in }} or newer.{% else %}There is no fixed version yet; remove or replace it.{% endif %}</li>
               {% else %}
-              <li><strong>{{ name }}</strong> ({{ c.type }}): may have a known security problem ({{ v.severity }}). We could not see its version; make sure it is {{ v.fixed_in or "the latest version" }} or newer.</li>
+              <li><strong>{{ name }}</strong> ({{ c.type }}): may have a known security problem ({{ v.severity }}). We could not see its version; {% if v.fixed_in %}make sure it is {{ v.fixed_in }} or newer.{% else %}there is no fixed version yet, so remove or replace it if you can.{% endif %}</li>
               {% endif %}
             {% endfor %}
           {% endif %}

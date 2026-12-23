@@ -3,7 +3,9 @@
 Three ways, any one is enough:
 - DNS:    a TXT record  _patchwarden-challenge.<domain>  =  patchwarden-verification=<token>
 - File:   https://<domain>/.well-known/patchwarden-verification.txt  containing the token
-          (fetched with the SSRF-safe fetcher, like every scan)
+          (fetched with the SSRF-safe fetcher, like every scan). It must come from the domain itself: a
+          redirect to another domain proves nothing. http:// is used only when https:// does not answer
+          and the site's last successful scan was over http.
 - Plugin: the Patchwarden WordPress plugin reporting from that domain with this site's key
 
 The token is per site and per owner, so verifying your copy of a site never verifies someone else's.
@@ -21,7 +23,8 @@ from sqlalchemy.orm import Session
 
 from ..fakes import DEMO_SUFFIX, DemoWorld
 from ..models import AuditLog, Site, User
-from ..scanner.fetch import FetchError, SafeFetcher
+from ..scanner.fetch import FetchError, FetchResult, SafeFetcher, ascii_host
+from ..scanner.service import host_of, same_site, site_address
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +35,8 @@ TxtResolver = Callable[[str], Awaitable[list[str]]]
 
 
 def challenge_name(domain: str) -> str:
-    return f"_patchwarden-challenge.{domain}"
+    # In the xn-- form: a resolver left to translate "faß.de" itself may ask about fass.de, another domain.
+    return f"_patchwarden-challenge.{ascii_host(domain)}"
 
 
 async def dns_txt(name: str) -> list[str]:
@@ -66,7 +70,7 @@ def instructions(site: Site) -> dict:
         "method": site.verify_method,
         "token": site.verify_token,
         "dns": {"type": "TXT", "name": challenge_name(site.domain), "value": TXT_PREFIX + (site.verify_token or "")},
-        "file": {"url": f"https://{site.domain}{WELL_KNOWN}", "contents": site.verify_token},
+        "file": {"url": site_address(site) + WELL_KNOWN, "contents": site.verify_token},
         "plugin": "Or connect the Patchwarden WordPress plugin with this site's key (WordPress sites).",
     }
 
@@ -90,6 +94,17 @@ def _same(found: str, token: str) -> bool:
     return hmac.compare_digest(found.strip().encode(), token.encode())
 
 
+async def _fetch_file(fetcher: SafeFetcher, site: Site) -> FetchResult:
+    address = site_address(site)
+    try:
+        return await fetcher.fetch("https://" + address.partition("://")[2] + WELL_KNOWN)
+    except FetchError as exc:
+        # A site that answers on https is never checked over http, where the answer is easier to forge.
+        if exc.after_redirect or exc.code not in ("unreachable", "timeout") or not address.startswith("http://"):
+            raise
+        return await fetcher.fetch(address + WELL_KNOWN)
+
+
 async def check(db: Session, site: Site, user: User, *, resolve_txt: TxtResolver, fetcher: SafeFetcher) -> dict:
     """Look for the token by DNS, then by file. Returns what was found, in plain words."""
     if site.verified_at is not None:
@@ -107,12 +122,19 @@ async def check(db: Session, site: Site, user: User, *, resolve_txt: TxtResolver
                 "a TXT record was found, but not with this site's token")
 
     try:
-        r = await fetcher.fetch(f"https://{site.domain}{WELL_KNOWN}")
-        if r.status_code == 200 and _same(r.text[:200], token):
+        r = await _fetch_file(fetcher, site)
+        # Every step, not only the last: another domain on the way could point back at any page of this one.
+        elsewhere = next((h for h in map(host_of, [*r.redirects, r.url]) if not same_site(h, ascii_host(site.domain))),
+                         None)
+        if elsewhere is not None:
+            seen.append(f"the address of the verification file sends us on to {elsewhere}, and the file must be on "
+                        "this domain itself")
+        elif r.status_code == 200 and _same(r.text[:200], token):
             mark_verified(db, site, "file", user.id)
             return {"verified": True, "method": "file", "message": "Verified by the file. You can delete it now."}
-        seen.append(f"the verification file was not there (HTTP {r.status_code})" if r.status_code != 200 else
-                    "the verification file did not contain this site's token")
+        else:
+            seen.append(f"the verification file was not there (HTTP {r.status_code})" if r.status_code != 200 else
+                        "the verification file did not contain this site's token")
     except FetchError as exc:
         seen.append(f"the verification file could not be fetched ({exc.message.rstrip('.').lower()})")
 

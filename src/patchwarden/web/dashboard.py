@@ -25,7 +25,7 @@ from ..migration import service as migration_service
 from ..models import AuditLog, CredentialKind, Migration, PatchJob, Platform, Site, User
 from ..patch import service
 from ..patch.adapters import AdapterError
-from ..scanner.service import TargetRejected, store_scan
+from ..scanner.service import TargetRejected, site_address, store_scan
 from ..security import access, verification
 from ..security.auth import create_access_token, read_access_token
 from ..watchdog import service as wd
@@ -37,7 +37,7 @@ from .api.migrations import schedule as schedule_migration
 from .api.migrations import visible_migration
 from .api.patches import owned_site, schedule, visible_job
 from .api.scans import CSV_MAX_BYTES, _authorised_scan, _parse_csv, claim_scan, get_batch, share_url, start_batch
-from .api.sites import _domain, add_credential, check_paths
+from .api.sites import _domain, add_credential, already_added, check_paths
 from .deps import DbDep, SettingsDep
 
 router = APIRouter(prefix="/dashboard", include_in_schema=False)
@@ -199,7 +199,7 @@ async def add_site(request: Request, db: DbDep, settings: SettingsDep):
     async def action(user: User, form: dict):
         platform = Platform.wordpress if form.get("platform") == "wordpress" else Platform.custom
         domain = _domain(str(form.get("domain", ""))[:2048])
-        if db.scalar(select(Site.id).where(Site.owner_id == user.id, Site.domain == domain)):
+        if already_added(db, user, domain):
             raise AppError(409, "site_exists", "You have already added this site.")
         site = Site(owner_id=user.id, domain=domain, platform=platform,
                     check_paths=check_paths(str(form.get("login_path", "")).strip() or None,
@@ -233,7 +233,7 @@ async def scan_site(site_id: int, request: Request, db: DbDep, settings: Setting
     async def action(user: User, form: dict):
         site = owned_site(db, site_id, user)
         try:
-            outcome = await request.app.state.scanner.scan(site.domain)
+            outcome = await request.app.state.scanner.scan(site_address(site))
         except TargetRejected as exc:
             raise AppError(400, exc.code, exc.message) from None
         store_scan(db, outcome, user=user)

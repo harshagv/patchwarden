@@ -61,11 +61,20 @@ def _core(version: str) -> tuple[int, ...] | None:
     return (v.major, v.minor, v.patch if v.patch is not None else 0)
 
 
+def _order(version: str) -> tuple[int, int, int, int] | None:
+    v = parse_version(version)
+    return None if v is None else v.order
+
+
 _RANGE_OPS = {"start_incl": operator.ge, "start_excl": operator.gt, "end_incl": operator.le, "end_excl": operator.lt}
 
 
 def version_affected(version: str, ranges: list[dict]) -> bool:
-    """True if `version` falls in any range. A version without a patch number never matches: no guessing."""
+    """True if `version` falls in any range. A version without a patch number never matches: no guessing.
+
+    A test build (8.4.27RC1) comes before its release, so "fixed in 8.4.27" does not cover it. Where a range
+    starts, or names one release, the test build counts as that release: better one alert too many than a miss.
+    """
     v = parse_version(version)
     if v is None or v.patch is None:
         return False
@@ -75,10 +84,12 @@ def version_affected(version: str, ranges: list[dict]) -> bool:
             if _core(r["exact"]) == t:
                 return True
             continue
-        bounds = {key: _core(r[key]) for key in _RANGE_OPS if r.get(key)}
-        if not bounds or None in bounds.values():
+        starts = {key: _core(r[key]) for key in ("start_incl", "start_excl") if r.get(key)}
+        ends = {key: _order(r[key]) for key in ("end_incl", "end_excl") if r.get(key)}
+        if not (starts or ends) or None in starts.values() or None in ends.values():
             continue
-        if all(_RANGE_OPS[key](t, b) for key, b in bounds.items()):
+        if (all(_RANGE_OPS[key](t, b) for key, b in starts.items())
+                and all(_RANGE_OPS[key](v.order, b) for key, b in ends.items())):
             return True
     return False
 
