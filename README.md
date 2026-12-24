@@ -12,7 +12,7 @@ It is built for agencies, hosting resellers, freelancers and managed-service pro
 PHP and WordPress sites, and want a product they can offer their clients today.
 
 > **Status: preview.** The scanner, the approval and rollback workflow, the watchdog, the migration planner
-> and the WordPress plugin are built and tested (1,104 automated tests). Changing PHP on real hosting needs the
+> and the WordPress plugin are built and tested (1,107 automated tests). Changing PHP on real hosting needs the
 > cPanel/Plesk connectors, which are not connected yet. See [What is ready today](#what-is-ready-today)
 > before you offer the paid services.
 
@@ -290,7 +290,7 @@ Turn monitoring off, delete your token, or uninstall the plugin. Access ends imm
 | --- | --- |
 | Stack | Python 3.12, FastAPI with server-rendered pages, SQLAlchemy (PostgreSQL / SQLite), APScheduler, httpx, JWT + bcrypt, Fernet, Docker Compose |
 | Commands | `make dev`, `make test`, `make up`, `make env`, `make plugin`, `make check-config`, `make secret-scan` |
-| Tests | 1,104 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
+| Tests | 1,107 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
 | API | OpenAPI docs at `/docs` in development |
 | Project layout | See [Repository layout](#repository-layout) below |
 | Specification | [SPEC.md](SPEC.md) is the build sheet. Every difference from it is listed in the [technical guide](docs/TECHNICAL.md#where-this-differs-from-the-spec). |
