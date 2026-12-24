@@ -75,7 +75,7 @@ def demo_wordpress_state(home_url: str) -> dict:
             "akismet/akismet.php": {"Name": "Akismet Anti-spam", "Version": "5.3.3"},
             "demo-contact-form/demo-contact-form.php": {"Name": "Demo Contact Form", "Version": "2.3.0"},
             "hello.php": {"Name": "Hello Dolly", "Version": "1.7.2"},
-            "patchwarden/patchwarden.php": {"Name": "Patchwarden", "Version": "0.1.0"},
+            "patchwarden/patchwarden.php": {"Name": "Patchwarden", "Version": "0.1.1"},
         },
         "active_plugins": ["akismet/akismet.php", "demo-contact-form/demo-contact-form.php", "patchwarden/patchwarden.php"],
         "themes": {"demo-storefront": {"Name": "Demo Storefront", "Version": "3.4.0"},

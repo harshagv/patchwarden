@@ -39,10 +39,10 @@ def test_plugin_installs_reports_correctly_and_uninstalls_leaving_nothing(settin
         view = live.http.get(f"/api/sites/{site_id}/wp-guard", headers=auth).json()
         assert view["evidence"] == "plugin" and view["php_version"] == php_version()
         inv = view["plugin"]["inventory"]
-        assert inv["wp_version"] == "6.6.2" and inv["plugin_version"] == "0.1.0"
+        assert inv["wp_version"] == "6.6.2" and inv["plugin_version"] == "0.1.1"
         assert {(p["slug"], p["version"], p["active"]) for p in inv["plugins"]} == {
             ("akismet", "5.3.3", True), ("demo-contact-form", "2.3.0", True), ("hello", "1.7.2", False),
-            ("patchwarden", "0.1.0", True)}
+            ("patchwarden", "0.1.1", True)}
         assert {(t["slug"], t["version"], t["active"]) for t in inv["themes"]} == {
             ("demo-storefront", "3.4.0", True), ("twentytwentyfour", "1.2", False)}
         assert next(p for p in inv["plugins"] if p["slug"] == "demo-contact-form")["update_available"] == "2.5.0"

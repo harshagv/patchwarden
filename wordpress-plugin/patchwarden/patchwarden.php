@@ -3,7 +3,7 @@
  * Plugin Name:       Patchwarden
  * Plugin URI:        https://patchwarden.harshagv.me/
  * Description:       Reports your PHP version and plugin list to Patchwarden, and runs the plugin updates you approve in your Patchwarden dashboard. No password is ever shared.
- * Version:           0.1.0
+ * Version:           0.1.1
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Patchwarden
@@ -16,7 +16,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PATCHWARDEN_VERSION', '0.1.0' );
+define( 'PATCHWARDEN_VERSION', '0.1.1' );
 define( 'PATCHWARDEN_OPTION_KEY', 'patchwarden_api_key' );
 define( 'PATCHWARDEN_OPTION_STATUS', 'patchwarden_status' );
 define( 'PATCHWARDEN_REPORT_HOOK', 'patchwarden_report_event' );
