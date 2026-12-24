@@ -9,6 +9,7 @@ import zipfile
 from datetime import datetime, timezone
 
 import pytest
+from sqlalchemy import event
 
 from patchwarden.models import Alert, PluginAction, PluginKey, WatchCheck
 from patchwarden.wpguard.plugin_zip import build_plugin_zip
@@ -181,6 +182,19 @@ def test_wp_guard_bundles_the_watchdog(client, auth_headers):
     assert run(watchdog.run_version_checks(force=True)) == 1
     client.post(f"/api/sites/{site_id}/wp-guard", json={"enabled": False}, headers=auth_headers)
     assert run(watchdog.run_version_checks(force=True)) == 0
+
+
+def test_a_site_with_both_subscriptions_is_checked_once_without_distinct(client, auth_headers):
+    """The Watchdog crashed on PostgreSQL: SELECT DISTINCT cannot compare the site's JSON column. SQLite can, so this
+    looks at the SQL itself."""
+    site_id = client.post("/api/sites", json={"domain": demo("php84-fixed")}, headers=auth_headers).json()["id"]
+    client.post(f"/api/sites/{site_id}/wp-guard", json={"enabled": True}, headers=auth_headers)
+    client.post(f"/api/sites/{site_id}/monitoring", json={"enabled": True}, headers=auth_headers)
+    watchdog, statements = client.app.state.watchdog, []
+    with client.app.state.sessionmaker() as db:
+        event.listen(db.get_bind(), "before_cursor_execute", lambda c, cur, sql, *rest: statements.append(sql))
+        assert [s.id for s in watchdog.monitored_sites(db)] == [site_id]
+    assert len(statements) == 1 and "DISTINCT" not in statements[0].upper(), statements
 
 
 def test_score_and_plain_language_without_the_plugin(client, auth_headers):

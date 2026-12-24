@@ -31,7 +31,8 @@ class ConfigError(RuntimeError):
 
 
 def _env(name: str, default: str = "") -> str:
-    return os.environ.get(name, default).strip()
+    """An empty setting counts as not set: .env.example has a line for each one, most of them empty."""
+    return os.environ.get(name, "").strip() or default
 
 
 def _env_bool(name: str, default: bool) -> bool:

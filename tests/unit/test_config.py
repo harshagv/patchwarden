@@ -86,3 +86,22 @@ def test_cli_exits_and_names_missing_secret():
     assert "missing required secret JWT_SECRET" in r.stderr
     assert env["CREDENTIAL_KEY"] not in r.stderr + r.stdout
     assert "Traceback" not in r.stderr
+
+
+@pytest.mark.parametrize("app_env", ["production", "development"])
+def test_the_env_file_that_make_env_writes_starts_the_app(monkeypatch, app_env):
+    """.env.example leaves CVE_FEED and others empty. Empty used to be read as a wrong value, so neither
+    `make env && make up` nor `make env && make dev` could start."""
+    for line in (PROJECT / ".env.example").read_text().splitlines():
+        name, sep, value = line.partition("=")
+        if sep and not line.startswith("#"):
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("APP_ENV", app_env)
+    monkeypatch.setenv("JWT_SECRET", "t" * 64)
+    monkeypatch.setenv("CREDENTIAL_KEY", Fernet.generate_key().decode())
+    if app_env == "production":  # what docker-compose.yml sets
+        monkeypatch.setenv("DATABASE_URL", "postgresql://patchwarden@db:5432/patchwarden")
+        monkeypatch.setenv("DEMO_SITES", "false")
+    s = load_settings(load_dotenv_file=False)
+    assert s.cve_feed == ("nvd" if app_env == "production" else "fixture")
+    assert "@" in s.alert_from_email and s.scan_allowed_ports == {80, 443}

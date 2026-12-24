@@ -246,6 +246,11 @@ function patchwarden_update_component( $payload ) {
 	if ( ! function_exists( 'get_plugins' ) ) {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
 	}
+	// The updater only installs what WordPress already knows about, and WordPress looks just twice a day.
+	if ( function_exists( 'wp_update_plugins' ) && function_exists( 'wp_update_themes' ) ) {
+		wp_update_plugins();
+		wp_update_themes();
+	}
 	$type = isset( $payload['type'] ) ? (string) $payload['type'] : '';
 	// Only ever compared with the names installed here; the updater gets the installed name.
 	$slug = ( isset( $payload['slug'] ) && is_string( $payload['slug'] ) ) ? $payload['slug'] : '';

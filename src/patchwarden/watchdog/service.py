@@ -144,9 +144,10 @@ class Watchdog:
     # sites and counters
 
     def monitored_sites(self, db: Session, site_ids: list[int] | None = None) -> list[Site]:
-        q = (select(Site).join(Subscription, Subscription.site_id == Site.id)
-             .where(Subscription.product.in_(WATCHED_BY), Subscription.status.in_(MONITORED),
-                    Site.owner_id.is_not(None)).distinct().order_by(Site.id))
+        # Not a join with DISTINCT: a site has a JSON column, and PostgreSQL cannot compare those.
+        watched = select(Subscription.site_id).where(Subscription.product.in_(WATCHED_BY),
+                                                     Subscription.status.in_(MONITORED))
+        q = select(Site).where(Site.id.in_(watched), Site.owner_id.is_not(None)).order_by(Site.id)
         if site_ids is not None:
             q = q.where(Site.id.in_(site_ids))
         return list(db.scalars(q).all())
