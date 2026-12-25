@@ -9,7 +9,7 @@ help:
 	@echo "make dev          run the app locally (SQLite, demo sites on, no secrets needed)"
 	@echo "make test         run the test suite (offline: demo sites and APIs are mocked)"
 	@echo "make env          create .env from .env.example with generated secrets"
-	@echo "make up / down    run / stop the full stack with docker compose (PostgreSQL)"
+	@echo "make up / down    run (in the background) / stop the full stack with docker compose (PostgreSQL)"
 	@echo "make check-config validate settings without starting the server"
 	@echo "make secret-scan  scan this folder for high-entropy secrets (gitleaks)"
 	@echo "make plugin       build dist/patchwarden.zip (WordPress plugin) for PUBLIC_BASE_URL"
@@ -38,7 +38,7 @@ env:
 	@$(or $(wildcard $(BIN)/python),$(PYTHON)) scripts/make_env.py
 
 up:
-	docker compose up --build
+	docker compose up --build --detach --wait
 
 down:
 	docker compose down

@@ -11,7 +11,8 @@ COPY src ./src
 COPY wordpress-plugin ./wordpress-plugin
 # Run from source (src layout): the app finds wordpress-plugin/ next to src/.
 ENV PYTHONPATH=/app/src
-RUN useradd --system --uid 10001 patchwarden && chown -R patchwarden /app
+# data/ exists in the image so that a volume mounted there belongs to the app's user.
+RUN useradd --system --uid 10001 patchwarden && mkdir data && chown -R patchwarden /app
 USER patchwarden
 
 EXPOSE 8000

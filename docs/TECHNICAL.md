@@ -31,7 +31,7 @@ without it, they are skipped and `make test` says so. `make up` also needs Docke
 make dev     # http://localhost:8000/docs and /dashboard; SQLite + demo sites and fake panels, no secrets needed
 make test    # full test suite, offline
 make env     # create .env with generated JWT_SECRET, CREDENTIAL_KEY, POSTGRES_PASSWORD
-make up      # docker compose: app (production mode) + PostgreSQL 16
+make up      # docker compose, in the background: app (production mode) + PostgreSQL 16
 make plugin  # dist/patchwarden.zip: the WordPress plugin, pointed at PUBLIC_BASE_URL
 ```
 
@@ -521,7 +521,9 @@ processes from forking the chain.
   - Failed logins: `LOGIN_FAILURE_LIMIT` per `LOGIN_FAILURE_WINDOW` (10 per 15 minutes), counted per
     connection *and* per email.
   - Answers are `429 rate_limited` with `Retry-After`.
-  - `X-Forwarded-For` is honoured only from addresses listed in `TRUSTED_PROXIES`.
+  - `X-Forwarded-For` is honoured only from addresses listed in `TRUSTED_PROXIES`. `docker-compose.yml` sets
+    it to the network's gateway, which is how a proxy on the same server reaches the app. That is safe only
+    while the port is published on `127.0.0.1`.
 
 ### Known limits of Phase A
 
@@ -855,7 +857,9 @@ files.
 **Settings:**
 
 - `MIGRATION_TOOLS=off` (default)
-- `MIGRATION_TOOLS=docker`: production.
+- `MIGRATION_TOOLS=docker`: production, with Patchwarden running directly on the server. It does not work inside
+  the `make up` container, which has no `docker` command: the tools are then reported as `unavailable`. Giving the
+  container the Docker socket would make it work, but also gives it full control of the server, so it is not set up.
 - `MIGRATION_TOOLS=local`: development only, refused when `APP_ENV=production`.
 
 **The Docker sandbox** runs each tool with:

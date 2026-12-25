@@ -2,6 +2,7 @@
 services:
   db:
     image: postgres:16-alpine  # multi-arch, arm64 native
+    restart: unless-stopped
     environment:
       POSTGRES_USER: patchwarden
       POSTGRES_DB: patchwarden
@@ -16,16 +17,32 @@ services:
 
   app:
     build: .
+    restart: unless-stopped
     env_file: .env
     environment:
       APP_ENV: ${COMPOSE_APP_ENV:-production}
       DATABASE_URL: postgresql://patchwarden:${POSTGRES_PASSWORD}@db:5432/patchwarden
       DEMO_SITES: "false"
+      # On the appdata volume, so backups survive an update.
+      BACKUP_DIR: /app/data/backups
+      # A reverse proxy on this server reaches the app through the network's gateway address. Trusting it
+      # is safe only while the port below is published on 127.0.0.1: keep it that way.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-${COMPOSE_NET_PREFIX:-172.30.250}.1}
+    volumes:
+      - appdata:/app/data
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
 
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${COMPOSE_NET_PREFIX:-172.30.250}.0/24
+          gateway: ${COMPOSE_NET_PREFIX:-172.30.250}.1
+
 volumes:
   pgdata:
+  appdata:

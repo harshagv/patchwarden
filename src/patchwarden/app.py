@@ -9,11 +9,13 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .commerce.attest import Signer
 from .config import Settings, load_settings
 from .db import create_schema, make_engine, make_sessionmaker
-from .errors import install_error_handlers
+from .errors import AppError, install_error_handlers
 from .fakes import DemoWorld
 from .jobs import JobQueue, make_handlers
 from .logging_setup import configure_logging
@@ -162,6 +164,12 @@ def create_app(settings: Settings | None = None, *, scanner: Scanner | None = No
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict:
+        """Healthy means the database answers too: without it, no page that matters works."""
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            raise AppError(503, "database_unavailable", "The database is not answering.") from None
         return {"status": "ok"}
 
     app.include_router(auth.router)

@@ -12,7 +12,7 @@ It is built for agencies, hosting resellers, freelancers and managed-service pro
 PHP and WordPress sites, and want a product they can offer their clients today.
 
 > **Status: preview.** The scanner, the approval and rollback workflow, the watchdog, the migration planner
-> and the WordPress plugin are built and tested (1,107 automated tests). Changing PHP on real hosting needs the
+> and the WordPress plugin are built and tested (1,111 automated tests). Changing PHP on real hosting needs the
 > cPanel/Plesk connectors, which are not connected yet. See [What is ready today](#what-is-ready-today)
 > before you offer the paid services.
 
@@ -180,22 +180,35 @@ both Apple Silicon (arm64) and x86.
    `CREDENTIAL_KEY` and `POSTGRES_PASSWORD`.
 3. **Set your public address.** In `.env`, set `PUBLIC_BASE_URL=https://your-domain` (used in report links and the plugin).
 4. **Optional features.** Set `SMTP_HOST`, `SMTP_USER` and `SMTP_PASSWORD` for email alerts, and `NVD_API_KEY` for faster CVE updates.
-5. **Check the settings:**
+5. **Check the settings**, the way the app will read them:
    ```bash
-   make check-config
+   docker compose run --rm --build --no-deps app python -m patchwarden --check-config
    ```
    In production, Patchwarden refuses to start if a required secret is missing, and says which one.
 6. **Start it:**
    ```bash
    make up
    ```
-   The app listens on `127.0.0.1:8000`. Put it behind your HTTPS reverse proxy (nginx, Caddy or Traefik).
+   It runs in the background and comes back by itself after a crash or a reboot. If it does not start,
+   `docker compose logs app` says why. The app listens on `127.0.0.1:8000`: keep it that way, and put your
+   HTTPS reverse proxy (nginx, Caddy or Traefik) in front of it on the same server.
+   The proxy must pass on the visitor's address, or all visitors share one login and scan limit. Caddy and
+   Traefik do it by themselves; for nginx, add:
+   ```nginx
+   proxy_set_header Host $host;
+   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+   ```
+   If the proxy is itself a container, set `TRUSTED_PROXIES` in `.env` to its address.
 7. **Build the WordPress plugin** for your address (or let owners download it from the dashboard):
    ```bash
    make plugin
    ```
 
-**Before going live:** use HTTPS only, back up the PostgreSQL database, keep `.env` private, run one app
+**To update:** `git pull && make up`. The database and the customers' backups are on Docker volumes
+(`pgdata` and `appdata`), so they survive. `docker compose down --volumes` deletes both.
+
+**Before going live:** use HTTPS only, back up both volumes and `.env` (without `CREDENTIAL_KEY`, the backups and
+hosting tokens cannot be read), keep `.env` private, run one app
 process (the scheduler runs inside it), and run `make secret-scan` before every release.
 
 ### Settings
@@ -210,7 +223,9 @@ process (the scheduler runs inside it), and run `make secret-scan` before every 
 | `NVD_API_KEY` | Optional | The NVD API key request page (free); it raises the rate limit |
 | `ATTESTATION_KEY` | Yes, if you offer signed "patched" badges | A base64url 32-byte Ed25519 seed |
 | `PRICE_*`, `CURRENCY`, `MIGRATION_HOURLY_RATE` | Optional | Your own prices, for the billing export and instant migration quotes |
-| `MIGRATION_TOOLS`, `SANDBOX_IMAGE` | Optional | `docker` plus the image built from `docker/php-tools`, to add Rector and PHPStan to migration plans |
+| `TRUSTED_PROXIES` | Only if your proxy is a container or on another server | The proxy's address. `make up` already trusts a proxy on the same server. |
+| `COMPOSE_NET_PREFIX` | Optional | First three numbers of the Docker network, if `172.30.250` is already in use |
+| `MIGRATION_TOOLS`, `SANDBOX_IMAGE` | Optional, not with `make up` | `docker` plus the image built from `docker/php-tools`, to add Rector and PHPStan to migration plans. Patchwarden must run directly on the server for this. |
 
 The full list, including what site owners supply themselves, is in the [technical guide](docs/TECHNICAL.md#secrets).
 
@@ -251,11 +266,11 @@ Be clear with your customers about what is live. This is the honest state of the
 | Signed "patched" attestations, with a public check and a badge | ✅ Ready |
 | Virtual patch at the edge: Cloudflare and AWS WAF | ✅ Ready, tested against the providers' API formats (AWS checked against the official API model) |
 | Virtual patch at the edge: Akamai | ⚠️ Built to Akamai's public API reference, not yet verified against a live Akamai account |
-| Rector / PHPStan in a sandbox for migration plans | ✅ Ready. Build the tools image once (`docker build -t patchwarden/php-tools:1 docker/php-tools`). |
+| Rector / PHPStan in a sandbox for migration plans | ⚠️ Ready when Patchwarden runs directly on the server; build the tools image once (`docker build -t patchwarden/php-tools:1 docker/php-tools`). Not available with `make up`: plans then use the built-in scan only. |
 | Per-site software inventory (CycloneDX SBOM) | ✅ Ready |
 | Migration: breakage scan, plan, staging, sign-off, promotion | ✅ Ready, tested against simulated hosting. The code scan is static and cannot see runtime-only issues, which staging tests cover. |
 | WordPress plugin | ✅ Ready, tested by running the real plugin against a WordPress stand-in. Not yet tested inside a full WordPress install. |
-| Docker deployment (`make up`) | ⚠️ Written but not yet run end to end |
+| Docker deployment (`make up`) | ✅ Ready, run end to end on Apple Silicon; the x86 image is built and starts. |
 | Taking payments (Stripe or similar) | ❌ Not in this release. Subscription status, payment reminders and the billing export are ready for it. |
 
 The planned next steps are in the technical guide's [Future ideas](docs/TECHNICAL.md#future-ideas).
@@ -290,7 +305,7 @@ Turn monitoring off, delete your token, or uninstall the plugin. Access ends imm
 | --- | --- |
 | Stack | Python 3.12, FastAPI with server-rendered pages, SQLAlchemy (PostgreSQL / SQLite), APScheduler, httpx, JWT + bcrypt, Fernet, Docker Compose |
 | Commands | `make dev`, `make test`, `make up`, `make env`, `make plugin`, `make check-config`, `make secret-scan` |
-| Tests | 1,107 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
+| Tests | 1,111 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
 | API | OpenAPI docs at `/docs` in development |
 | Project layout | See [Repository layout](#repository-layout) below |
 | Specification | [SPEC.md](SPEC.md) is the build sheet. Every difference from it is listed in the [technical guide](docs/TECHNICAL.md#where-this-differs-from-the-spec). |

@@ -121,4 +121,4 @@ Then open `http://127.0.0.1:8790`.
 ## What to change before you share it widely
 
 - **Contact.** The "Request access" buttons point to your LinkedIn. Search for `linkedin.com/in/harshagv` in `site/index.html` and in `scripts/build_site.py` to change them.
-- **Status table.** Update the "What is ready today" section in `site/index.html` as the cPanel/Plesk connectors and Docker deployment are verified.
+- **Status table.** Update the "What is ready today" section in `site/index.html` as the cPanel/Plesk connectors are verified.

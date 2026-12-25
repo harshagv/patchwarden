@@ -110,7 +110,7 @@ without it, they are skipped and <code>make test</code> says so. <code>make up</
 <pre><code class="language-bash">make dev     # http://localhost:8000/docs and /dashboard; SQLite + demo sites and fake panels, no secrets needed
 make test    # full test suite, offline
 make env     # create .env with generated JWT_SECRET, CREDENTIAL_KEY, POSTGRES_PASSWORD
-make up      # docker compose: app (production mode) + PostgreSQL 16
+make up      # docker compose, in the background: app (production mode) + PostgreSQL 16
 make plugin  # dist/patchwarden.zip: the WordPress plugin, pointed at PUBLIC_BASE_URL
 </code></pre>
 <p>In development, any secret left empty is replaced with a throwaway value, so <code>make dev</code> works with nothing
@@ -806,7 +806,9 @@ processes from forking the chain.</p>
 <li>Failed logins: <code>LOGIN_FAILURE_LIMIT</code> per <code>LOGIN_FAILURE_WINDOW</code> (10 per 15 minutes), counted per
     connection <em>and</em> per email.</li>
 <li>Answers are <code>429 rate_limited</code> with <code>Retry-After</code>.</li>
-<li><code>X-Forwarded-For</code> is honoured only from addresses listed in <code>TRUSTED_PROXIES</code>.</li>
+<li><code>X-Forwarded-For</code> is honoured only from addresses listed in <code>TRUSTED_PROXIES</code>. <code>docker-compose.yml</code> sets
+    it to the network's gateway, which is how a proxy on the same server reaches the app. That is safe only
+    while the port is published on <code>127.0.0.1</code>.</li>
 </ul>
 <h3 id="known-limits-of-phase-a">Known limits of Phase A</h3>
 <ul>
@@ -1286,7 +1288,9 @@ files.</p>
 <p><strong>Settings:</strong></p>
 <ul>
 <li><code>MIGRATION_TOOLS=off</code> (default)</li>
-<li><code>MIGRATION_TOOLS=docker</code>: production.</li>
+<li><code>MIGRATION_TOOLS=docker</code>: production, with Patchwarden running directly on the server. It does not work inside
+  the <code>make up</code> container, which has no <code>docker</code> command: the tools are then reported as <code>unavailable</code>. Giving the
+  container the Docker socket would make it work, but also gives it full control of the server, so it is not set up.</li>
 <li><code>MIGRATION_TOOLS=local</code>: development only, refused when <code>APP_ENV=production</code>.</li>
 </ul>
 <p><strong>The Docker sandbox</strong> runs each tool with:</p>

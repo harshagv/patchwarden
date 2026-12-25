@@ -396,11 +396,11 @@ make env</code></pre>
     <li class="reveal">
       <h3>Point it at your domain.</h3>
       <p>Set <code>PUBLIC_BASE_URL</code> in <code>.env</code> to your HTTPS address, and add SMTP if you want alerts by email. Then check the settings: in production, Patchwarden refuses to start and names any missing secret.</p>
-      <pre><code>make check-config</code></pre>
+      <pre><code>docker compose run --rm --build --no-deps app python -m patchwarden --check-config</code></pre>
     </li>
     <li class="reveal">
       <h3>Start it.</h3>
-      <p>It listens on <code>127.0.0.1:8000</code>, so put it behind your HTTPS reverse proxy. Site owners download the WordPress plugin from their dashboard, already set up for your address.</p>
+      <p>It runs in the background and comes back after a crash or a reboot. It listens on <code>127.0.0.1:8000</code>, so put it behind your HTTPS reverse proxy. Site owners download the WordPress plugin from their dashboard, already set up for your address.</p>
       <pre><code>make up</code></pre>
     </li>
   </ol>
@@ -425,13 +425,13 @@ make env</code></pre>
         <tr><td>Scanner, one-page reports, background CSV scans, ownership verification, WordPress plugin and theme check</td><td><span class="pill pill--ok">Ready</span></td></tr>
         <tr><td>Approval, encrypted backup, checks, automatic rollback, crash recovery and audit log</td><td><span class="pill pill--ok">Ready</span> tested against simulated hosting panels</td></tr>
         <tr><td>Watchdog: daily checks, hourly matching, KEV and EPSS priority, digest, Slack, Teams and webhooks, outcome reports</td><td><span class="pill pill--ok">Ready</span></td></tr>
-        <tr><td>Migration: breakage scan, Rector and PHPStan in a sandbox, fixed-price quote, staging, sign-off, promotion</td><td><span class="pill pill--ok">Ready</span> tested against simulated hosting; Rector and PHPStan need the tools image built once</td></tr>
+        <tr><td>Migration: breakage scan, Rector and PHPStan in a sandbox, fixed-price quote, staging, sign-off, promotion</td><td><span class="pill pill--ok">Ready</span> tested against simulated hosting; Rector and PHPStan need the tools image, and do not run in the Docker deployment</td></tr>
         <tr><td>Teams and roles, four-eyes rule, white-label, signed badges, SBOM, billing export</td><td><span class="pill pill--ok">Ready</span></td></tr>
         <tr><td>Virtual patch on Cloudflare and AWS WAF</td><td><span class="pill pill--ok">Ready</span> tested against each provider's API format</td></tr>
         <tr><td>Virtual patch on Akamai</td><td><span class="pill pill--wait">Built, not yet verified</span> follows Akamai's public API reference</td></tr>
         <tr><td>WordPress plugin</td><td><span class="pill pill--ok">Ready</span> not yet tested inside a full WordPress install</td></tr>
         <tr><td>Real cPanel and Plesk connections</td><td><span class="pill pill--wait">Not connected yet</span> the interface is ready, and the connectors refuse to act rather than pretend</td></tr>
-        <tr><td>Docker deployment</td><td><span class="pill pill--wait">Written, not yet run end to end</span></td></tr>
+        <tr><td>Docker deployment</td><td><span class="pill pill--ok">Ready</span> run end to end on Apple Silicon; the x86 image is built and starts</td></tr>
         <tr><td>Taking payments</td><td><span class="pill pill--no">Not in this release</span> subscription status, payment reminders and the billing export are ready for it</td></tr>
       </tbody>
     </table>
