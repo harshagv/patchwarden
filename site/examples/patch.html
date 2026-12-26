@@ -68,9 +68,11 @@
     <section class="block">
       <h2>Versions</h2>
       <p>Old version: <strong>PHP 8.4.13</strong> &nbsp;·&nbsp; Target: <strong>PHP 8.4.27</strong>
-       &nbsp;·&nbsp; Running after the change: <strong>PHP 8.4.27</strong>
+       &nbsp;·&nbsp; After the change: <strong>PHP 8.4.27</strong>
       </p>
     </section>
+
+    
 
     
 
@@ -108,7 +110,7 @@
     
     <section class="block">
       <h2>Backup</h2>
-      <p>Location: /var/lib/patchwarden/backups/shop84.demo.patchwarden.test/20261224T204203Z-d57fc958.pwbak<br>
+      <p>Location: /var/lib/patchwarden/backups/shop84.demo.patchwarden.test/20261226T030306Z-4cf88155.pwbak<br>
          Checksum (SHA-256): <code>08bee97377e936b05c5bf88847eca9d532aedad96e3f931d632f812be58a6bd0</code><br>
          Verified: yes. Restore dry-run read 3 files and 2 database tables.</p>
     </section>
@@ -116,19 +118,22 @@
 
     <section class="block">
       <h2>Record</h2>
-      <p>Dry run: 2026-12-24T20:42:03.014154+00:00<br>
-         Approved by: owner@example.com at 2026-12-24T20:42:03.017423+00:00<br>
-         Finished: 2026-12-24T20:42:03.026384+00:00</p>
-      <ol><li><span class="ok">backup</span>: Restore dry-run read 3 files and 2 database tables. <span class="muted">(2026-12-24T20:42:03.023389+00:00)</span></li><li><span class="ok">before_checks</span>: All checks passed. <span class="muted">(2026-12-24T20:42:03.024698+00:00)</span></li><li><span class="ok">switch</span>: PHP set to 8.4.27. <span class="muted">(2026-12-24T20:42:03.025234+00:00)</span></li><li><span class="ok">restart</span>: PHP workers restarted. <span class="muted">(2026-12-24T20:42:03.025556+00:00)</span></li><li><span class="ok">after_checks</span>: All checks passed. <span class="muted">(2026-12-24T20:42:03.026229+00:00)</span></li></ol>
+      <p>Dry run: 2026-12-26T03:03:06.967682+00:00<br>
+         Approved by: owner@example.com at 2026-12-26T03:03:06.970677+00:00<br>
+         Finished: 2026-12-26T03:03:06.979544+00:00</p>
+      <ol><li><span class="ok">backup</span>: Restore dry-run read 3 files and 2 database tables. <span class="muted">(2026-12-26T03:03:06.976541+00:00)</span></li><li><span class="ok">before_checks</span>: All checks passed. <span class="muted">(2026-12-26T03:03:06.977822+00:00)</span></li><li><span class="ok">switch</span>: PHP set to 8.4.27. <span class="muted">(2026-12-26T03:03:06.978368+00:00)</span></li><li><span class="ok">restart</span>: PHP workers restarted. <span class="muted">(2026-12-26T03:03:06.978708+00:00)</span></li><li><span class="ok">after_checks</span>: All checks passed. <span class="muted">(2026-12-26T03:03:06.979401+00:00)</span></li></ol>
     </section>
+
+    
 
     
     <section class="block noprint">
       <form method="post" action="/dashboard/patches/1/rollback" class="inline">
         <input type="hidden" name="csrf" value="example">
+        
         <button class="danger" type="submit">Roll back to PHP 8.4.13</button>
       </form>
-      <p class="muted">Restores the backup above and switches PHP back.</p>
+      <p class="muted">Puts back what this change replaced (see the backup above) and switches PHP back.</p>
     </section>
     
   </div>

@@ -36,6 +36,8 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <select name="kind">{% for k in kinds %}<option value="{{ k.value }}">{{ k.value }}</option>{% endfor %}</select>
       <input name="value" type="password" placeholder="API token (never a password)" autocomplete="off" minlength="8" required>
+      <input name="panel_url" placeholder="Panel address (cPanel, Plesk)" aria-label="Panel address" autocomplete="off" maxlength="300">
+      <input name="panel_user" placeholder="cPanel user name" aria-label="cPanel user name" autocomplete="off" maxlength="64">
       <button class="secondary" type="submit">Save access token</button>
     </form>
     <p>Watchdog: {% if row.monitoring %}<span class="ok">on</span> (daily version check, hourly CVE check)

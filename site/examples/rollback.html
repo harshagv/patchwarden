@@ -62,15 +62,17 @@
   <p class="muted">Patchwarden: before / after report #2</p>
   <h1>PHP update for fragile84.demo.patchwarden.test</h1>
   <p><span class="badge state-rolled_back">Rolled back</span></p>
-  <p><strong>The change was rolled back automatically because checkout / form page /checkout returned 500. The site is back on PHP 8.4.13 and its checks pass.</strong></p>
+  <p><strong>The change was rolled back automatically because checkout / form page /checkout returned 500. The site runs PHP 8.4.13 again, and its checks pass.</strong></p>
 
   <div class="grid">
     <section class="block">
       <h2>Versions</h2>
       <p>Old version: <strong>PHP 8.4.13</strong> &nbsp;·&nbsp; Target: <strong>PHP 8.4.27</strong>
-       &nbsp;·&nbsp; Running after the change: <strong>PHP 8.4.27</strong>
-       &nbsp;·&nbsp; Running after rollback: <strong>PHP 8.4.13</strong></p>
+       &nbsp;·&nbsp; After the change: <strong>PHP 8.4.27</strong>
+       &nbsp;·&nbsp; After the rollback: <strong>PHP 8.4.13</strong></p>
     </section>
+
+    
 
     
 
@@ -107,14 +109,17 @@
     <section class="block">
       <h2>Rollback</h2>
       <p>Started automatically because checkout / form page /checkout returned 500.
-         <span class="ok">The backup was restored and the old version is back.</span></p>
+         <span class="ok">Done.</span>
+         Backup restored and PHP switched back to 8.4.13.</p>
+      
+      
     </section>
     
 
     
     <section class="block">
       <h2>Backup</h2>
-      <p>Location: /var/lib/patchwarden/backups/fragile84.demo.patchwarden.test/20261224T204203Z-a3d52ece.pwbak<br>
+      <p>Location: /var/lib/patchwarden/backups/fragile84.demo.patchwarden.test/20261226T030307Z-4bbd29b7.pwbak<br>
          Checksum (SHA-256): <code>4e86ee64d1291228eb1c2be1be55eb54b870b6919cf573ea8a7ff8660c6fbecd</code><br>
          Verified: yes. Restore dry-run read 3 files and 2 database tables.</p>
     </section>
@@ -122,11 +127,13 @@
 
     <section class="block">
       <h2>Record</h2>
-      <p>Dry run: 2026-12-24T20:42:03.045566+00:00<br>
-         Approved by: owner@example.com at 2026-12-24T20:42:03.048315+00:00<br>
-         Finished: 2026-12-24T20:42:03.055119+00:00</p>
-      <ol><li><span class="ok">backup</span>: Restore dry-run read 3 files and 2 database tables. <span class="muted">(2026-12-24T20:42:03.051565+00:00)</span></li><li><span class="ok">before_checks</span>: All checks passed. <span class="muted">(2026-12-24T20:42:03.052426+00:00)</span></li><li><span class="ok">switch</span>: PHP set to 8.4.27. <span class="muted">(2026-12-24T20:42:03.052913+00:00)</span></li><li><span class="ok">restart</span>: PHP workers restarted. <span class="muted">(2026-12-24T20:42:03.053248+00:00)</span></li><li><span class="bad">after_checks</span>: checkout / form page /checkout returned 500 <span class="muted">(2026-12-24T20:42:03.053858+00:00)</span></li><li><span class="ok">rollback</span>: Backup restored and PHP switched back to 8.4.13. <span class="muted">(2026-12-24T20:42:03.054971+00:00)</span></li></ol>
+      <p>Dry run: 2026-12-26T03:03:07.000554+00:00<br>
+         Approved by: owner@example.com at 2026-12-26T03:03:07.002743+00:00<br>
+         Finished: 2026-12-26T03:03:07.009631+00:00</p>
+      <ol><li><span class="ok">backup</span>: Restore dry-run read 3 files and 2 database tables. <span class="muted">(2026-12-26T03:03:07.005907+00:00)</span></li><li><span class="ok">before_checks</span>: All checks passed. <span class="muted">(2026-12-26T03:03:07.006717+00:00)</span></li><li><span class="ok">switch</span>: PHP set to 8.4.27. <span class="muted">(2026-12-26T03:03:07.007211+00:00)</span></li><li><span class="ok">restart</span>: PHP workers restarted. <span class="muted">(2026-12-26T03:03:07.007531+00:00)</span></li><li><span class="bad">after_checks</span>: checkout / form page /checkout returned 500 <span class="muted">(2026-12-26T03:03:07.008173+00:00)</span></li><li><span class="ok">rollback</span>: Backup restored and PHP switched back to 8.4.13. <span class="muted">(2026-12-26T03:03:07.009468+00:00)</span></li></ol>
     </section>
+
+    
 
     
   </div>

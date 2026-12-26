@@ -12,8 +12,8 @@ It is built for agencies, hosting resellers, freelancers and managed-service pro
 PHP and WordPress sites, and want a product they can offer their clients today.
 
 > **Status: preview.** The scanner, the approval and rollback workflow, the watchdog, the migration planner
-> and the WordPress plugin are built and tested (1,111 automated tests). Changing PHP on real hosting needs the
-> cPanel/Plesk connectors, which are not connected yet. See [What is ready today](#what-is-ready-today)
+> and the WordPress plugin are built and tested (1,494 automated tests). The cPanel and
+> Plesk connectors are built to the official API documentation, but not yet tried on a real server. See [What is ready today](#what-is-ready-today)
 > before you offer the paid services.
 
 ---
@@ -147,7 +147,7 @@ These are the steps you or your customer follow on the dashboard (`/dashboard`).
 
 1. **Scan.** Add the site and press **Scan now**, or upload a CSV of up to 1,000 sites (it runs in the background). Send the owner the report link: it opens without a login and expires after 7 days. Owners who find their site through a free scan press **Claim this site** on the report.
 2. **Prove it's yours.** Add a DNS TXT record or a small file (or connect the WordPress plugin). Until then, reports show the version, the risk and what to do; the full report (headers, which plugin is vulnerable) opens once ownership is verified.
-3. **Give access, without a password.** In the hosting panel (cPanel or Plesk), create an API token that can only change the PHP version and restart PHP. Paste it into Patchwarden under **Save access token**. It is stored encrypted and never shown again.
+3. **Give access, without a password.** In the hosting panel (cPanel or Plesk), create an API token just for Patchwarden. Paste it into Patchwarden with the panel's address (and, for cPanel, the user name) under **Connect your hosting**. It is stored encrypted and never shown again. A cPanel token works for the whole account, so give it an expiry date and delete it when you no longer need it.
 4. **Plan the fix.** Press **Plan a PHP update**. You get a dry run that lists exactly what will happen; nothing has changed yet.
 5. **Approve.** Press **Approve and run**. Patchwarden backs up, updates, restarts and checks the homepage, login and form pages. If any check fails, it rolls back automatically.
 6. **Keep it safe.** Turn monitoring on. The site is checked daily, new flaws are matched hourly, the owner is alerted the same day, and a monthly report arrives on the 1st.
@@ -258,7 +258,9 @@ Be clear with your customers about what is live. This is the honest state of the
 | --- | --- |
 | Free Scanner, reports, CSV bulk scans, WordPress plugin/theme check | ✅ Ready |
 | Approval, backup, checks, automatic rollback and audit log (Patch workflow) | ✅ Ready, tested against simulated hosting panels |
-| **Real cPanel / Plesk / server-agent connections** | ⏳ **Not connected yet.** The interface is ready, and the connectors refuse to act rather than pretend. Required before selling Patch or Migration on real hosting. |
+| **Real cPanel connection** | ⚠️ **Built, not yet verified on a real server.** It moves a site on PHP 8.2 or older to a newer PHP line (Migration), using a staging copy the owner makes. It can't install a newer release of the same line: on cPanel only the hosting company can. |
+| **Real Plesk connection** | ⚠️ **Built, not yet verified on a real server.** It switches a site to a fixed release that the server already has (Patch). Plesk gives no access to files, so Migration's staging and promotion don't run there. |
+| Server-agent connection | ⏳ **Not built yet.** It refuses to act rather than pretend. |
 | Watchdog: daily checks, CVE and PHP-release matching, alerts, monthly reports | ✅ Ready (NVD and php.net are tested with recorded responses) |
 | Watchdog at scale: parallel checks, CISA KEV and EPSS priority, daily digest, escalation, Slack, Teams and signed webhooks, payment reminders | ✅ Ready (KEV and EPSS are tested with recorded responses) |
 | Teams and roles, four-eyes approval, white-label reports and emails | ✅ Ready |
@@ -305,7 +307,7 @@ Turn monitoring off, delete your token, or uninstall the plugin. Access ends imm
 | --- | --- |
 | Stack | Python 3.12, FastAPI with server-rendered pages, SQLAlchemy (PostgreSQL / SQLite), APScheduler, httpx, JWT + bcrypt, Fernet, Docker Compose |
 | Commands | `make dev`, `make test`, `make up`, `make env`, `make plugin`, `make check-config`, `make secret-scan` |
-| Tests | 1,111 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
+| Tests | 1,494 automated tests: the acceptance tests for all five agents (`tests/spec/`), varied and hostile PHP sites, codebases and WordPress installs (`tests/targets/`), the hardening and growth phases A–F (`tests/roadmap/`), focused unit, security and canary tests (`tests/unit/`), and the real WordPress plugin run under PHP |
 | API | OpenAPI docs at `/docs` in development |
 | Project layout | See [Repository layout](#repository-layout) below |
 | Specification | [SPEC.md](SPEC.md) is the build sheet. Every difference from it is listed in the [technical guide](docs/TECHNICAL.md#where-this-differs-from-the-spec). |

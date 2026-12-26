@@ -70,6 +70,13 @@ def parse_version(text: str) -> PhpVersion | None:
     return PhpVersion(major, minor, patch, m.group(4) or "")
 
 
+def includes_fix(text: str) -> bool:
+    """Whether this exact release has the PHP2Shell fix. False when the release number is not known."""
+    v = parse_version(text)
+    fixed = FIXED_VERSIONS.get(v.branch) if v and v.patch is not None and not v.pre_release else None
+    return fixed is not None and (v.major, v.minor, v.patch) >= fixed
+
+
 def fmt(v: tuple[int, ...]) -> str:
     return ".".join(str(p) for p in v)
 

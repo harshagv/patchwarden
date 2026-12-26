@@ -82,7 +82,7 @@ acceptance tests before the next one starts.</p>
 <tr>
 <td>2</td>
 <td>Patch (backup, patch, test, rollback, owner approval)</td>
-<td><strong>Built: all 4 acceptance tests pass</strong> (against fake panels; real cPanel/Plesk adapters not connected yet)</td>
+<td><strong>Built: all 4 acceptance tests pass</strong> (against fake panels; the real cPanel/Plesk adapters are built to the API documentation, not yet verified on a real server)</td>
 </tr>
 <tr>
 <td>3</td>
@@ -92,7 +92,7 @@ acceptance tests before the next one starts.</p>
 <tr>
 <td>4</td>
 <td>Migration (breakage scan, staging, sign-off)</td>
-<td><strong>Built: all 3 acceptance tests pass</strong> (staging and promotion against fake hosts; real panels not connected yet)</td>
+<td><strong>Built: all 3 acceptance tests pass</strong> (staging and promotion against fake hosts; the real cPanel adapter is not yet verified on a real server, and Plesk cannot run these steps)</td>
 </tr>
 <tr>
 <td>5</td>
@@ -288,8 +288,8 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
 <tbody>
 <tr>
 <td>Hosting panel API token (cPanel/WHM or Plesk)</td>
-<td>Hosting panel, API Tokens section; permission to change PHP version and restart workers only</td>
-<td>Patch agent</td>
+<td>cPanel: Security → Manage API Tokens (it works for the whole account, so set an expiry date). Plesk: an API key made with the REST API (<code>/api/v2/auth/keys</code>) for one <code>login</code> and one <code>ip</code>. A key without a login, such as <code>plesk bin secret_key --create</code> makes, is an administrator key</td>
+<td>Patch and Migration agents</td>
 </tr>
 <tr>
 <td>WordPress Application Password</td>
@@ -355,7 +355,8 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
    (<code>{"domain", "platform", "login_path", "form_path"}</code>). The login and form paths are the pages that get
    checked before and after a change. WordPress sites check <code>/wp-login.php</code> by default.</li>
 <li><strong>Give access with a token, never a password.</strong> Paste a cPanel or Plesk API token, or the agent API key
-   (<code>POST /api/sites/{id}/credentials</code>, <code>{"kind": "cpanel_token" | "plesk_token" | "api_key", "value"}</code>).
+   (<code>POST /api/sites/{id}/credentials</code>, <code>{"kind": "cpanel_token" | "plesk_token" | "api_key", "value", "panel_url", "panel_user"}</code>). A panel token
+   needs the panel's address, and a cPanel token the account's user name too.
    The token is Fernet-encrypted with <code>CREDENTIAL_KEY</code> and never shown again. <code>DELETE
    /api/sites/{id}/credentials/{cid}</code> revokes it at any time. SSH keys and WordPress application passwords
    arrive with Phases 4 and 5.</li>
@@ -381,7 +382,16 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
   after-state. A failed backup, or a site that is already broken before the change, stops the run with
   nothing changed. A failed after-check, or any error after the switch, restores the backup and puts the
   old version back automatically. The report says so.</li>
-<li><strong>Rollback is one click</strong> from the report page (<code>POST /api/patches/{id}/rollback</code>), for a job that succeeded.</li>
+<li><strong>Rollback is one click</strong> from the report page (<code>POST /api/patches/{id}/rollback</code>), for a job that succeeded, or that
+  failed after it had begun to change the site (<code>can_roll_back</code> in the job says so). It uses the access method that made
+  the change. If it cannot start, it changes nothing: the job keeps its state, and <code>report.rollback</code> says why. If files
+  were changed after the update, <code>report.rollback.edited</code> names them, and the owner has to confirm that they are
+  replaced (<code>{"replace_edited": true}</code>, or the checkbox on the report page). The yes holds for the contents at that
+  moment (<code>report.edited_seen</code> has the hashes): a file that was changed again needs a new yes.</li>
+<li><strong>One change at a time.</strong> While a run changes a site, another approval, promotion or rollback gets
+  <code>409 patch_in_progress</code>. A job that only waits for the WordPress plugin does not count. Its PHP part can be rolled back
+  too, which cancels the plugin updates that are still open.</li>
+<li><strong>Newest first.</strong> While a newer change is still on the site, an older one cannot be rolled back (<code>409 newer_change</code>).</li>
 <li><strong>Everything is audited.</strong> Each action is written to <code>audit_log</code> with who, what, when and the backup id:
   <code>patch.dry_run</code>, <code>patch.approved</code>, <code>backup.created</code>, <code>php.version_changed</code>, <code>php.restarted</code>,
   <code>backup.restored</code>, <code>patch.succeeded</code> / <code>failed</code> / <code>rolled_back</code>.</li>
@@ -410,7 +420,7 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
 </tr>
 <tr>
 <td><code>POST /api/patches/{id}/rollback</code></td>
-<td>One-click rollback of a succeeded job (202)</td>
+<td>One-click rollback of a job where <code>can_roll_back</code> is true (202). Optional body: <code>{"replace_edited": true}</code></td>
 </tr>
 <tr>
 <td><code>PATCH /api/sites/{id}</code></td>
@@ -431,9 +441,10 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
 <code>php_version</code>, <code>available_versions</code>, <code>create_backup</code>, <code>verify_restore</code>, <code>set_php_version</code>, <code>restart_php</code> and
 <code>restore_backup</code>.</p>
 <ul>
-<li><strong>Real adapters</strong> (<code>CpanelAdapter</code>, <code>PleskAdapter</code>, <code>AgentAdapter</code>) are stubs in this build. They refuse with
-  <code>adapter_not_connected</code> and change nothing, rather than pretend. They still need to be built and tested
-  against a real panel or staging account.</li>
+<li><strong>cPanel and Plesk</strong> (<code>cpanel.py</code>, <code>plesk.py</code>) are real adapters, described below. They follow the official API
+  documentation and are tested against pretend servers written from it (<code>tests/support/panels.py</code>).
+  <strong>Nobody has run them on a real server yet.</strong> Try them on a test account first.</li>
+<li><strong>The server agent</strong> (<code>AgentAdapter</code>) is still a stub. It refuses with <code>adapter_not_connected</code> and changes nothing.</li>
 <li><strong>The fake adapter</strong> (<code>src/patchwarden/fakes.py</code>) runs the same interface against in-process fake hosts. Tests and
   <code>make dev</code> use it for these demo sites only:</li>
 </ul>
@@ -465,6 +476,102 @@ the cloud metadata address and must be refused), <code>redirect-loop</code>.</p>
 </table>
 <p>Any token value works on the demo hosts. Add each one with <code>login_path</code> <code>/login</code> and <code>form_path</code> <code>/checkout</code>.</p>
 <p>Backups go to local disk (<code>BACKUP_DIR</code>, default <code>data/backups</code>). S3 is optional and not built yet.</p>
+<h3 id="real-panels-cpanel-and-plesk">Real panels: cPanel and Plesk</h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>cPanel (account token, UAPI)</th>
+<th>Plesk (API key, REST and XML API)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Address and login</td>
+<td><code>https://server:2083</code>, user name + token</td>
+<td><code>https://server:8443</code>, key</td>
+</tr>
+<tr>
+<td>PHP versions</td>
+<td>Lines only (<code>8.4</code>). The hosting company installs the releases</td>
+<td>Exact releases (<code>8.4.27</code>), one per PHP handler</td>
+</tr>
+<tr>
+<td>Patch (newer release, same line)</td>
+<td>Refused with <code>host_updates_php</code>: the owner has to ask the host</td>
+<td>Works if the server already has a handler with the fixed release</td>
+</tr>
+<tr>
+<td>Migration (newer line, from 8.2 or older)</td>
+<td>Works, with a staging copy the owner made as <code>staging.&lt;domain&gt;</code></td>
+<td>Report and plan from an uploaded zip only: Plesk's API gives no access to files</td>
+</tr>
+<tr>
+<td>Backup</td>
+<td>Full account backup, kept in the account's home folder</td>
+<td>Full subscription backup, kept in Plesk's Backup Manager</td>
+</tr>
+<tr>
+<td>What a rollback puts back</td>
+<td>The files this run wrote, and the exact PHP package</td>
+<td>The PHP handler, the only thing that changes</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The release behind a cPanel line is measured, not assumed.</strong> During an approved run, Patchwarden puts a small
+  file with an unguessable name on the site, opens it and deletes it. It does this on production before the backup too,
+  so a blocked test page stops the run while nothing has changed. A release without the PHP2Shell fix, or of another line,
+  fails staging, and is rolled back after a promotion. Test pages that a crash left behind are deleted by the next run.</li>
+<li><strong>The panel's backup is not downloaded or tested.</strong> cPanel has no call for a download. Plesk can export a backup, but
+  only to a folder on the server, to another server or cloud storage, or inside the answer of a call, which does not work
+  for a large site. The report says so. The backup stays on the server until the owner deletes it, and it uses disk space
+  there. After a failed run the report names it. Patchwarden keeps, encrypted, only what its own rollback needs. That
+  rollback does not touch the database, so no order or post is lost.</li>
+<li><strong>When is cPanel's backup finished?</strong> When cPanel says so (<code>BackupInfo::progress</code> and <code>::list</code>, cPanel 136 or newer).
+  If it cannot tell, the file must keep the same size for two minutes, and the report says that nobody confirmed that the
+  backup is complete.</li>
+<li><strong>Only this site.</strong> The folders of other websites inside the site's folder are neither read nor written, in the live site
+  and in the staging copy. Symbolic links are not followed: linked code is named as not checked, and a run that would write
+  to or through a link stops before any change.</li>
+<li><strong>The owner sees what a promotion replaces.</strong> The staging report lists the files (<code>promotes</code>). If one of them changed on
+  production after the staging tests, the promotion stops and nothing is changed.</li>
+<li><strong>A rollback checks first, then changes:</strong> the access, the saved state, the site's folder and the old PHP setting. Trouble
+  that may pass (a busy panel) is tried again for about two minutes. When a change got no answer, Patchwarden watches the
+  site until the old state stays.</li>
+<li><strong>It stops rather than guesses:</strong> when another site takes its PHP version from this one, when staging shares the live
+  folder, when a file does not read or arrive byte for byte, or when a setting does not stick.</li>
+<li><strong>The token</strong> goes only to the saved address: https with a valid certificate, public addresses only, ports 443, 2083
+  and 8443, no redirects. It is never in an address, an error message or a log line.</li>
+<li><strong>Time.</strong> Code is read one file at a time, eight at once, so planning a migration of a large site takes minutes. A
+  proxy in front of Patchwarden has to allow for that. A backup may take up to two hours.</li>
+<li><strong>Not copied or compared:</strong> files over 2 MB, links, and code that programs write for themselves (<code>wp-content/cache</code>,
+  <code>wp-content/wflogs</code>, <code>wp-content/upgrade</code>, <code>wp-content/upgrade-temp-backup</code>, <code>wp-content/uploads/sucuri</code>,
+  <code>storage/framework</code>, <code>bootstrap/cache</code>, <code>var/cache</code>, <code>templates_c</code>, <code>sites/*/files/php</code>, <code>typo3temp</code>,
+  <code>administrator/cache</code>, <code>node_modules</code>, <code>.git</code>, <code>.svn</code>).</li>
+</ul>
+<p>Known limits:</p>
+<ul>
+<li><strong>Nobody has tried this on a real server yet.</strong> The tests use pretend servers, written from the official documentation.</li>
+<li><strong>Code outside the web folder</strong> (Laravel, Symfony) is not read or promoted. The reports say so when the site looks like it.</li>
+<li><strong>After a rollback on cPanel</strong>, folders that the change had added stay behind, empty. A site that took its PHP
+  version from the server's default, or from another site, gets its own setting with the same PHP package, because cPanel
+  does not document how an account sets it back.</li>
+<li><strong>Deleting on an older cPanel.</strong> <code>Fileman::delete_file</code> exists since cPanel 136. Before, Patchwarden calls cPanel API 2's
+  <code>Fileman::fileop</code> (<code>op=unlink</code>), only for the files it added itself and only when their names have no special
+  characters, and then looks whether the file is gone. cPanel documents that tokens run API 2 functions, but describes
+  <code>unlink</code> only for links, so this may not work everywhere. If it does not, the file stays, empty. That can be files that
+  a rolled-back change had added, and Patchwarden's own test pages (one for each measurement). The report names them all.</li>
+<li><strong>Late effects.</strong> After a change that got no answer, Patchwarden watches the site for at least a minute. If the panel
+  carries out that change even later, nobody notices.</li>
+<li><strong>CloudLinux's PHP Selector</strong>, or a line in <code>.htaccess</code>, can override the panel's setting. On cPanel, Patchwarden measures
+  the running version and stops. On Plesk it can only read the setting.</li>
+<li><strong>Plesk:</strong> it is unknown whether a customer's key may use <code>/api/v2/cli</code>, which every change needs. Customers can use the
+  REST API only if the administrator allows it. And a proxy in front of Plesk may cut off a long <code>pleskbackup</code>: the run then
+  stops before any change, although Plesk may still finish the backup.</li>
+</ul>
+<p>To verify on a test account: test the connection, plan a migration, run staging, promote, then roll back. Check the site,
+its files and its PHP setting in the panel after each step.</p>
 <h2 id="keep-watching-phase-3-watchdog">Keep watching (Phase 3: Watchdog)</h2>
 <p>Turn monitoring on for a site (dashboard button, or <code>POST /api/sites/{id}/monitoring {"enabled": true}</code>). This
 creates an active <code>watchdog</code> subscription. From then on the Watchdog, which runs inside the app on
@@ -697,7 +804,7 @@ comparisons). That is what the staging checks and your own review of staging are
 <tr>
 <td><code>POST /api/sites/{id}/fix</code></td>
 <td>owner</td>
-<td>"Fix it": a plan waiting for approval</td>
+<td>"Fix it": a plan waiting for approval. When only the host can update PHP, the plan has the plugin and theme updates, and <code>advice</code> says what to ask the host</td>
 </tr>
 <tr>
 <td><code>GET /api/wp-guard/plugin.zip</code>, <code>/dashboard/wp-guard-plugin.zip</code></td>
@@ -817,7 +924,7 @@ processes from forking the chain.</p>
 <li>Keys come from environment variables. A cloud KMS key and backups in object storage with Object Lock
   (write-once) are not built yet. The backup store is the single place to add them.</li>
 <li>Backups are kept by Patchwarden, encrypted. Keeping them on the customer's own hosting (storing only a
-  reference) needs the real panel adapters.</li>
+  reference) is what the cPanel and Plesk adapters do; see <a href="#real-panels-cpanel-and-plesk">Real panels</a>.</li>
 </ul>
 <h2 id="scanner-funnel-phase-b">Scanner funnel (Phase B)</h2>
 <h3 id="list-scans-run-in-the-background">List scans run in the background</h3>
@@ -885,9 +992,11 @@ version</strong> instead.</p>
 <h3 id="guided-hosting-connection">Guided hosting connection</h3>
 <ul>
 <li><strong>Setup page.</strong> <code>/dashboard/sites/{id}/connect</code> walks through creating a cPanel API token (Security →
-  Manage API Tokens, with an expiry date) or a Plesk API key, and points WordPress-only owners to the plugin.</li>
+  Manage API Tokens, with an expiry date) or a Plesk API key tied to one login and one IP address, and points WordPress-only owners to the plugin.</li>
 <li><strong>Connection test.</strong> <em>Test the connection</em> (<code>POST /api/sites/{id}/test-connection</code>) is read-only: it
   asks the host for the PHP version and the versions on offer, and changes nothing.</li>
+<li><strong>Panel address.</strong> Saved with the token, never on its own: a new address needs the token again, so nobody can
+  point a saved token at another server.</li>
 </ul>
 <h3 id="funnel-metrics">Funnel metrics</h3>
 <p><code>GET /api/admin/funnel?days=30</code> (admin only) counts each stage over the period, with the conversion
@@ -1357,7 +1466,11 @@ audit log (<code>site.sbom_exported</code>).</p>
 <li><code>migrations</code> adds <code>signed_off_at</code>, <code>source</code> (host or upload), <code>promotion</code> (the production promotion
   record), <code>patch_job_id</code> (its before/after report) and <code>created_at</code> to the spec's columns.</li>
 <li>The adapter interface gains <code>read_code</code>, <code>create_staging</code>, <code>open_staging</code> and <code>write_files</code> for the
-  Migration agent. The real cPanel/Plesk/agent adapters refuse these too until they are built.</li>
+  Migration agent. The cPanel adapter has them, except <code>create_staging</code>. Plesk and the server agent refuse them.</li>
+<li><code>credentials</code> adds <code>panel_url</code> and <code>panel_user</code> (cPanel only) to the spec's columns: a token alone does not say
+  where to use it.</li>
+<li><code>chooses_releases</code> and <code>exact_version</code> are new in the interface, for hosts where the owner picks only a PHP line.
+  <code>check_rollback</code>, <code>roll_back</code>, <code>clean_up</code> and <code>read_file</code> are new too. They have defaults that use the other methods.</li>
 <li>The plugin key is generated when the owner presses "Get your plugin key", not silently when a site is
   added. This is so it can be shown exactly once and stored only as a hash. The spec's credential kind
   <code>api_key</code> (Fernet, Phase 2) stays for keys that Patchwarden sends <em>to</em> an agent.</li>

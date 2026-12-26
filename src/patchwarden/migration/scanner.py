@@ -224,6 +224,35 @@ def _findings(sources: dict[str, Source], rules: list[Rule]) -> list[tuple[str, 
             if not (getattr(rule.find, "is_call", False) and is_own(path, src, hit))]
 
 
+# require __DIR__ . '/../vendor/autoload.php' and require dirname(__DIR__, 2) . '/app.php': the start of the path, as
+# dirname() calls around __DIR__ or __FILE__, and "../" at the start of the text after it. Either may be missing.
+_INCLUDES_ABOVE = re.compile(r"""\b(?:require|include)(?:_once)?\b[^;\n'"]{0,200}?
+    (?:(?P<calls>(?:\bdirname\s{0,9}\(\s{0,9}){0,9})\b(?P<base>__DIR__|__FILE__)
+       (?P<levels>(?:\s{0,9}(?:,\s{0,9}\d{1,2}\s{0,9})?\)){0,9})(?:\s{0,9}\.\s{0,9}['"]/?(?P<then>(?:\.\./|\.\.(?=['"])){1,99}))?
+     | ['"]/?(?P<up>(?:\.\./){1,99}))""", re.VERBOSE | re.IGNORECASE)
+
+
+def _levels_up(m: re.Match) -> int:
+    """How many folders above the file's own folder the path starts."""
+    if m["base"] is None:
+        return m["up"].count("..")
+    calls = len(re.findall("dirname", m["calls"], re.IGNORECASE))
+    levels = re.findall(r"\d+", ")".join(m["levels"].split(")")[:calls]))  # dirname($path, 2) is two levels
+    more = sum(int(n) - 1 for n in levels)
+    return calls + more + (m["then"] or "").count("..") - (m["base"].upper() == "__FILE__")
+
+
+def _reaches_outside(src: Source, path: str) -> bool:
+    """Whether the file loads code from above the site's own folder."""
+    return any(src.masked[m.start()] == src.text[m.start()]  # not in a comment
+               and _levels_up(m) > path.count("/") for m in _INCLUDES_ABOVE.finditer(src.text))
+
+
+OUTSIDE_NOTE = ("This looks like the web folder of a larger application, whose other code is next to that folder. We "
+                "cannot see that code: it is not checked here, and a promotion does not copy it. A developer has to "
+                "check it and move it by hand.")
+
+
 def _sources(files: dict[str, str]) -> tuple[dict[str, Source], set[str]]:
     roots = wordpress_roots(files)
     return {p: lex(p, t) for p, t in sorted(files.items()) if is_code(p) and not is_wordpress_core(p, roots)}, roots
@@ -253,6 +282,7 @@ def scan_files(files: dict[str, str], from_version: str, to_version: str) -> dic
         "skipped_wordpress_core": sum(1 for p in files if is_code(p) and is_wordpress_core(p, roots)),
         "not_checked": list(getattr(files, "left_out", [])),  # see Codebase
         "held_back": sorted(p for p, is_held in held.items() if is_held),  # with findings, never copied to production
+        "code_outside": getattr(files, "outside", False) or any(_reaches_outside(s, p) for p, s in sources.items()),
         "rules_checked": [r.id for r in rules],
         "hits": hits,
         "errors": sum(1 for h in hits if h["severity"] == "error"),
@@ -261,11 +291,13 @@ def scan_files(files: dict[str, str], from_version: str, to_version: str) -> dic
 
 
 class Codebase(dict[str, str]):
-    """Files by path, and the names of the files that could not be read in, so that the report can say so."""
+    """Files by path, and what could not be read in, so that the report can say so: `left_out` names files and linked
+    folders ("lib/"), and `outside` means that the site is part of an application with code elsewhere."""
 
-    def __init__(self, files: dict[str, str], left_out: Iterable[str] = ()) -> None:
+    def __init__(self, files: dict[str, str], left_out: Iterable[str] = (), outside: bool = False) -> None:
         super().__init__(files)
         self.left_out = sorted(left_out)
+        self.outside = outside
 
 
 def apply_auto_fixes(files: dict[str, str], from_version: str, to_version: str) -> tuple[dict[str, str], list[dict]]:
@@ -341,10 +373,19 @@ def build_plan(breakage: dict) -> dict:
             f"switch production to PHP {breakage['to_version']}, re-check, and roll back automatically if anything fails.",
             *([f"Not copied, because they look like this site's own settings: {name_some(held)}. "
                "Make their fixes on production by hand as well, before promoting."] if held else []),
-            *([f"Not checked, because larger than 2 MB: {name_some(missing)}. This plan says nothing about these files, so "
-               "a developer has to look at them."] if missing else []),
+            *([f"Not checked, because they are larger than 2 MB, links to another place, or not plain text: "
+               f"{name_some(missing)}. This plan says nothing about them, so a developer has to look at them."]
+              if missing else []),
+            *([OUTSIDE_NOTE] if breakage.get("code_outside") else []),
         ],
     }
+
+
+def live_versions(paths: Iterable[str], production: dict[str, str]) -> dict[str, str | None]:
+    """What production has now of the files that a promotion would write: a hash of each, None for a new file."""
+    out: dict[str, str | None] = dict.fromkeys(sorted(paths))
+    out |= {p: "not read" for p in getattr(production, "left_out", ()) if p in out}
+    return out | {p: hashlib.sha256(production[p].encode()).hexdigest() for p in out if p in production}
 
 
 def code_hash(files: dict[str, str]) -> str:

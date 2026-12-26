@@ -150,6 +150,7 @@ class SafeFetcher:
         resolver: Resolver | None = None,
         demo_transport: httpx.AsyncBaseTransport | None = None,
         demo_suffix: str = ".demo.patchwarden.test",
+        keep_connections: int = 0,
     ):
         self.settings = settings
         self.resolver = resolver or system_resolver
@@ -160,7 +161,8 @@ class SafeFetcher:
                       event_hooks={"response": [_set_location_aside]},
                       # Requests go to an address, and httpx would reuse an open connection by address: a second
                       # site there would get the TLS connection that was checked for the first one's name.
-                      limits=httpx.Limits(max_connections=100, max_keepalive_connections=0))
+                      # Only a fetcher that talks to a single host may keep connections (patch/panel.py).
+                      limits=httpx.Limits(max_connections=100, max_keepalive_connections=keep_connections))
         # The clients live as long as the app, so they keep no cookies: every scan is a new visitor.
         self._client = httpx.AsyncClient(transport=transport, cookies=_no_cookies(), **common)
         self._demo_client = (httpx.AsyncClient(transport=demo_transport, cookies=_no_cookies(), **common)
@@ -299,13 +301,13 @@ class SafeFetcher:
         return response
 
     async def _send_pinned(self, method: str, url: httpx.URL, headers: dict[str, str],
-                           content: bytes | None = None) -> httpx.Response:
+                           content: bytes | None = None, limit: float | None = None) -> httpx.Response:
         """Send to an address of the host that passed the check. Only a failed connection moves on to the next
         checked address, so the request itself is never sent twice."""
         host = ascii_host(url.raw_host.decode("ascii"))
         port = url.port or (443 if url.scheme == "https" else 80)
         addresses = _try_order(await self._resolve_public(host, port))
-        limit = self.settings.scan_timeout_seconds
+        limit = limit or self.settings.scan_timeout_seconds
         timeout = httpx.Timeout(limit, connect=min(5.0, limit / len(addresses)))
         extensions = {"sni_hostname": host} if url.scheme == "https" else {}
         for left, ip in zip(range(len(addresses) - 1, -1, -1), addresses):
@@ -338,6 +340,35 @@ class SafeFetcher:
             raise
         except httpx.HTTPError:
             raise FetchError("unreachable", "We could not reach the webhook.") from None
+
+    async def request(self, method: str, url: str, *, headers: dict[str, str], content: bytes | None = None,
+                      timeout: float, max_bytes: int) -> tuple[int, bytes]:
+        """One https call with a secret in its headers (a hosting panel), with the same SSRF checks as a scan.
+
+        The certificate has to be valid for the host name. No redirects are followed, so the secret goes to the
+        checked address only, and an answer that breaks off or is too large is an error, never half an answer.
+        """
+        try:
+            async with asyncio.timeout(timeout):
+                target = self._parse(url)
+                if target.scheme != "https":
+                    raise BlockedTarget("blocked_scheme", "Only https addresses are used with an access token.")
+                response = await self._send_pinned(method, target, headers, content, timeout)
+                try:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body += chunk
+                        if len(body) > max_bytes:
+                            raise FetchError("too_large", "The answer was too large.")
+                finally:
+                    await response.aclose()
+                return response.status_code, bytes(body)
+        except (TimeoutError, httpx.TimeoutException):
+            raise FetchError("timeout", "The server took too long to answer.") from None
+        except httpx.HTTPError as exc:
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                raise FetchError("bad_certificate", "The server has no valid certificate for that name.") from None
+            raise FetchError("unreachable", "We could not connect to the server.") from None
 
     async def _read_capped(self, response: httpx.Response) -> tuple[bytes, bool]:
         """The page up to the size cap, and whether it came through whole. A body that breaks off or does not

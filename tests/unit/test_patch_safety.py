@@ -125,13 +125,17 @@ def test_dry_run_needs_access(client, auth_headers):
 
 
 def test_real_panel_is_not_faked(client, auth_headers):
-    """Outside the demo world the real cPanel adapter is used, and it refuses rather than pretends."""
+    """Outside the demo world the real adapters are used, and they refuse rather than pretend."""
     site_id = client.post("/api/sites", json={"domain": "example.com"}, headers=auth_headers).json()["id"]
     client.post(f"/api/sites/{site_id}/credentials", json={"kind": "cpanel_token", "value": "x" * 20},
                 headers=auth_headers)
     r = client.post("/api/patches", json={"site_id": site_id}, headers=auth_headers)
     assert r.status_code == 502
-    assert r.json()["error"] == "adapter_not_connected"
+    assert r.json()["error"] == "panel_address_needed"  # a token alone does not say where the panel is
+    client.post(f"/api/sites/{site_id}/credentials", json={"kind": "api_key", "value": "x" * 20}, headers=auth_headers)
+    r = client.post("/api/patches", json={"site_id": site_id}, headers=auth_headers)
+    assert r.status_code == 502
+    assert r.json()["error"] == "adapter_not_connected"  # the server agent is not built yet
 
 
 def test_target_version_rules(client, auth_headers, world):

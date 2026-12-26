@@ -22,6 +22,11 @@ class PatchRequest(BaseModel):
                                    description="Defaults to the newest fixed release on the site's PHP line")
 
 
+class RollbackRequest(BaseModel):
+    replace_edited: bool = Field(default=False, description="Yes to replacing the files that report.rollback.edited "
+                                 "names: somebody changed them after this update, and a rollback undoes that too")
+
+
 def owned_site(db: Session, site_id: int, user: User) -> Site:
     return access.site_for(db, site_id, user, "edit")
 
@@ -66,9 +71,11 @@ def approve_patch(job_id: int, request: Request, tasks: BackgroundTasks, db: DbD
 
 
 @router.post("/{job_id}/rollback", status_code=202)
-def rollback_patch(job_id: int, request: Request, tasks: BackgroundTasks, db: DbDep, user: CurrentUser):
-    """One-click rollback: restore the backup and switch PHP back."""
+def rollback_patch(job_id: int, request: Request, tasks: BackgroundTasks, db: DbDep, user: CurrentUser,
+                   body: RollbackRequest | None = None):
+    """One-click rollback: restore the backup and switch PHP back. If it cannot start, the job keeps its state and
+    report.rollback says why; when that names `edited` files, send the request again with `replace_edited`."""
     job = visible_job(db, job_id, user)
-    service.request_rollback(db, job, user)
+    service.request_rollback(db, job, user, replace_edited=body is not None and body.replace_edited)
     schedule(request, tasks, job, user, "rollback")
     return JSONResponse(service.job_json(job), status_code=202)

@@ -223,7 +223,8 @@ async def add_site_credential(site_id: int, request: Request, db: DbDep, setting
         value = str(form.get("value", ""))
         if not 8 <= len(value) <= 4096:
             raise AppError(422, "invalid_token", "That does not look like an API token or key.")
-        add_credential(db, request.app.state.vault, site, user, kind, value)
+        add_credential(db, request.app.state.vault, site, user, kind, value,
+                       panel_url=str(form.get("panel_url", "")), panel_user=str(form.get("panel_user", "")))
 
     return await _site_action(request, db, settings, action)
 
@@ -262,8 +263,14 @@ def _patch_page(request: Request, db: Session, job: PatchJob, *, error: str | No
     planned = job.report.get("plan", {}).get("checks", [])
     checks = [{"label": c["label"], "path": c["path"], "before": before.get(c["name"]), "after": after.get(c["name"])}
               for c in planned]
+    can_roll_back = service.can_roll_back(job)
+    # Why there is no button, although this change is still on the site.
+    settled = can_roll_back or not job.backup_id or job.state.value == "rolled_back"
+    newer = None if settled else service.newer_change(job)
     return _render(request, "dashboard/patch.html", {"job": job, "report": job.report, "approver": approver,
                                                      "checks": checks, "error": error,
+                                                     "can_roll_back": can_roll_back, "newer": newer,
+                                                     "newer_note": service.newer_change_note(newer) if newer else "",
                                                      "user": db.get(User, job.site.owner_id)}, status)
 
 
@@ -281,11 +288,11 @@ def patch_page(job_id: int, request: Request, db: DbDep, settings: SettingsDep):
 
 async def _patch_action(job_id: int, request: Request, tasks: BackgroundTasks, db: Session,
                         settings: Settings, mode: str) -> Response:
-    user, _form = await _post_guard(request, db, settings)
+    user, form = await _post_guard(request, db, settings)
     job = visible_job(db, job_id, user)
     try:
         if mode == "rollback":
-            service.request_rollback(db, job, user)
+            service.request_rollback(db, job, user, replace_edited=form.get("replace_edited") == "yes")
         else:
             service.approve(db, job, user, settings)
     except AppError as exc:
@@ -612,7 +619,7 @@ async def connect_test(site_id: int, request: Request, db: DbDep, settings: Sett
     site = owned_site(db, site_id, user)
     try:
         adapter = service.build_adapter(site, request.app.state.vault, request.app.state.demo_world)
-        test = {"ok": True, "message": f"Connected through {adapter.display_name}: the site runs PHP "
+        test = {"ok": True, "message": f"Connected through {adapter.display_name}: the site {adapter.runs} PHP "
                                        f"{await adapter.php_version()}. Nothing was changed."}
     except AppError as exc:
         test = {"ok": False, "message": exc.message}

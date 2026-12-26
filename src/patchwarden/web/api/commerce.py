@@ -114,8 +114,8 @@ async def site_sbom(site_id: int, request: Request, db: DbDep, user: CurrentUser
     lock = None
     if site.credentials:  # read-only: we only read composer.lock
         try:
-            files = await build_adapter(site, request.app.state.vault, request.app.state.demo_world).read_code()
-            lock = files.get("composer.lock")
+            adapter = build_adapter(site, request.app.state.vault, request.app.state.demo_world)
+            lock = await adapter.read_file("composer.lock")
         except (AppError, AdapterError):
             lock = None
     doc = sbom.build(db, site, composer_lock=lock)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from .patch.adapters import AdapterError, BackupData, HostingAdapter, RestoreCheck
+from .patch.adapters import AdapterError, BackupData, Changing, HostingAdapter, RestoreCheck
 
 DEMO_SUFFIX = ".demo.patchwarden.test"
 
@@ -216,7 +216,7 @@ class FakeHostingAdapter(HostingAdapter):
     async def available_versions(self) -> list[str]:
         return list(self._auth().available_versions)
 
-    async def create_backup(self) -> BackupData:
+    async def create_backup(self, changing: Changing = ()) -> BackupData:
         host = self._auth()
         if host.fail_backup:
             raise AdapterError("backup_failed", f"{self.display_name} could not create a backup.")

@@ -12,8 +12,8 @@
     <section class="block">
       <h2>Versions</h2>
       <p>Old version: <strong>PHP {{ job.from_version }}</strong> &nbsp;·&nbsp; Target: <strong>PHP {{ job.to_version }}</strong>
-      {% if report.after %} &nbsp;·&nbsp; Running after the change: <strong>PHP {{ report.after.php_version }}</strong>{% endif %}
-      {% if report.rollback and report.rollback.php_version %} &nbsp;·&nbsp; Running after rollback: <strong>PHP {{ report.rollback.php_version }}</strong>{% endif %}</p>
+      {% if report.after %} &nbsp;·&nbsp; After the change: <strong>PHP {{ report.after.php_version }}</strong>{% endif %}
+      {% if report.rollback and report.rollback.php_version %} &nbsp;·&nbsp; After the rollback: <strong>PHP {{ report.rollback.php_version }}</strong>{% endif %}</p>
     </section>
 
     {% if job.state.value in ("dry_run", "awaiting_approval") %}
@@ -26,6 +26,13 @@
         <button type="submit">Approve and run</button>
       </form>
       <p class="muted">Approving records your name and the time in the audit log.</p>
+    </section>
+    {% endif %}
+
+    {% if report.plan and report.plan.advice %}
+    <section class="block">
+      <h2>PHP itself</h2>
+      <p>{{ report.plan.advice }}</p>
     </section>
     {% endif %}
 
@@ -59,8 +66,17 @@
     {% if report.rollback %}
     <section class="block">
       <h2>Rollback</h2>
-      <p>{{ "Started automatically" if report.rollback.trigger == "automatic" else "Started by the owner" }} because {{ report.rollback.reason }}.
-         {% if report.rollback.ok %}<span class="ok">The backup was restored and the old version is back.</span>{% elif report.rollback.ok is defined %}<span class="bad">The rollback did not finish cleanly.</span>{% endif %}</p>
+      <p>{{ "Started by the owner" if report.rollback.trigger == "owner" else "Started automatically" }} because {{ report.rollback.reason }}.
+         {% if report.rollback.ok %}<span class="ok">Done.</span>{% elif report.rollback.started is false %}<span class="bad">Not started.</span>{% elif report.rollback.ok is defined %}<span class="bad">The rollback did not finish cleanly.</span>{% endif %}
+         {{ report.rollback.detail or "" }}</p>
+      {% if report.rollback.edited %}
+      <p>Changed after this update ({{ report.rollback.edited | length }}):</p>
+      <ul>{% for file in report.rollback.edited %}<li>{{ file }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if report.rollback.left %}
+      <p>Still there, but empty ({{ report.rollback.left | length }}):</p>
+      <ul>{% for file in report.rollback.left %}<li>{{ file }}</li>{% endfor %}</ul>
+      {% endif %}
     </section>
     {% endif %}
 
@@ -81,13 +97,23 @@
       {% if report.steps %}<ol>{% for s in report.steps %}<li><span class="{{ 'ok' if s.ok else 'bad' }}">{{ s.step }}</span>: {{ s.detail }} <span class="muted">({{ s.at }})</span></li>{% endfor %}</ol>{% endif %}
     </section>
 
-    {% if job.state.value == "succeeded" %}
+    {% if newer %}
+    <section class="block">
+      <h2>Rolling back</h2>
+      <p>{{ newer_note }} <a href="/dashboard/patches/{{ newer.id }}">Open the newer change</a></p>
+    </section>
+    {% endif %}
+
+    {% if can_roll_back %}
     <section class="block noprint">
       <form method="post" action="/dashboard/patches/{{ job.id }}/rollback" class="inline">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button class="danger" type="submit">Roll back to PHP {{ job.from_version }}</button>
+        {% if report.rollback and report.rollback.edited %}
+        <label><input type="checkbox" name="replace_edited" value="yes" required> Replace the files named above, although they were changed after this update</label>
+        {% endif %}
+        <button class="danger" type="submit">{{ "Try the rollback to PHP " if job.state.value == "failed" else "Roll back to PHP " }}{{ job.from_version }}{{ " again" if job.state.value == "failed" }}</button>
       </form>
-      <p class="muted">Restores the backup above and switches PHP back.</p>
+      <p class="muted">Puts back what this change replaced (see the backup above) and switches PHP back.</p>
     </section>
     {% endif %}
   </div>

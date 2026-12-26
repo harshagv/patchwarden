@@ -4,6 +4,7 @@
 <div class="card">
   <h1>Let Patchwarden update {{ site.domain }}</h1>
   <p>Patchwarden needs an <strong>API token</strong> from your hosting panel, never your password. You can delete the token at any time, and access ends at once.</p>
+  <p><strong>Our cPanel and Plesk connections have not been tried on a real server yet.</strong> Use a test account first, not a site that you need.</p>
   {% if test %}<p class="{{ 'ok' if test.ok else 'alert' }}">{{ test.message }}</p>{% endif %}
 
   <section class="block">
@@ -12,8 +13,13 @@
       <li>Log in to cPanel and open <strong>Security → Manage API Tokens</strong>.</li>
       <li>Press <strong>Create</strong>. Name it <code>patchwarden</code>, and set an <strong>expiry date</strong> (for example, 90 days).</li>
       <li>Copy the token. cPanel shows it only once.</li>
-      <li>Paste it below as a <em>cpanel_token</em>.</li>
+      <li>Paste it below as a <em>cpanel_token</em>, with the address of your cPanel (it ends in <code>:2083</code>) and your
+          cPanel user name (shown on cPanel's first page as <em>Current User</em>).</li>
     </ol>
+    <p>With cPanel you choose the PHP <em>line</em>, such as 8.4. Your hosting company installs its releases. So Patchwarden can
+       move a site on PHP 8.2 or older to a newer line (a migration). Only your host can update a line to a newer release, so
+       a site on PHP 8.3 or newer needs your host. For a migration,
+       first make a staging copy named <code>staging.{{ site.domain.removeprefix("www.") }}</code> with your host's staging tool.</p>
     <p class="muted">A cPanel token works for the whole account, so create one just for Patchwarden and delete it when you no longer need it.</p>
   </section>
 
@@ -21,9 +27,15 @@
     <h2>If your host uses Plesk</h2>
     <ol>
       <li>Ask your host for a <strong>Plesk API key</strong> for your subscription, or, if you manage the server, create one with
-          <code>plesk bin secret_key --create</code>.</li>
-      <li>Paste it below as a <em>plesk_token</em>.</li>
+          Plesk's REST API (<code>/api/v2/auth/keys</code>). Tie it to one <strong>login</strong>, the customer who owns this
+          site, and to one <strong>IP address</strong>, that of Patchwarden's server.</li>
+      <li>Paste it below as a <em>plesk_token</em>, with the address of your Plesk (it ends in <code>:8443</code>).</li>
     </ol>
+    <p class="muted">A Plesk key that is made without a login is an <strong>administrator key</strong>: it works for every site
+       and customer on the server. <code>plesk bin secret_key --create</code> has no option for a login. Create a key just for
+       Patchwarden and delete it when you no longer need it.</p>
+    <p>With Plesk, Patchwarden can switch this site to a fixed PHP release that your server already has. Plesk gives no access
+       to a site's files, so the staging and promotion steps of a migration do not run there.</p>
   </section>
 
   <section class="block">
@@ -37,6 +49,8 @@
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <select name="kind"><option value="cpanel_token">cpanel_token</option><option value="plesk_token">plesk_token</option></select>
       <input name="value" type="password" placeholder="API token (never a password)" autocomplete="off" minlength="8" required>
+      <input name="panel_url" placeholder="Panel address, https://…:2083 or :8443" aria-label="Panel address" autocomplete="off" maxlength="300">
+      <input name="panel_user" placeholder="cPanel user name" aria-label="cPanel user name" autocomplete="off" maxlength="64">
       <button type="submit">Save token</button>
     </form>
     {% if site.credentials %}

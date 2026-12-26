@@ -261,7 +261,7 @@ def test_test_connection_is_read_only_and_honest(client, auth_headers, world):
     real = client.post("/api/sites", json={"domain": "example.com"}, headers=auth_headers).json()["id"]
     client.post(f"/api/sites/{real}/credentials", json={"kind": "cpanel_token", "value": "x" * 20}, headers=auth_headers)
     r = client.post(f"/api/sites/{real}/test-connection", headers=auth_headers)
-    assert r.status_code == 502 and r.json()["error"] == "adapter_not_connected"
+    assert r.status_code == 502 and r.json()["error"] == "panel_address_needed"
 
     login(client)
     page = client.get(f"/dashboard/sites/{site_id}/connect")

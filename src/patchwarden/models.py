@@ -201,6 +201,9 @@ class Credential(Base):
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
     kind: Mapped[CredentialKind] = mapped_column(_enum(CredentialKind))
     encrypted_value: Mapped[bytes] = mapped_column(LargeBinary)
+    # Where the token is used: the panel's https address, and for cPanel the account's user name. Not secret.
+    panel_url: Mapped[str | None] = mapped_column(String(300))
+    panel_user: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
     site: Mapped[Site] = relationship(back_populates="credentials")

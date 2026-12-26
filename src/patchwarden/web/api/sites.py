@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ...errors import AppError
 from ...models import AccessMethod, AuditLog, Credential, CredentialKind, Platform, Role, Site, User
 from ...patch.adapters import CREDENTIAL_FOR_METHOD, METHOD_FOR_CREDENTIAL
+from ...patch.panel import panel_address, panel_username
 from ...scanner.fetch import MAX_HOST_CHARS, FetchError, normalise_target
 from ...scanner.service import domain_spellings, host_of
 from ...security import access
@@ -41,6 +42,9 @@ class SiteUpdate(BaseModel):
 class CredentialIn(BaseModel):
     kind: CredentialKind
     value: str = Field(min_length=8, max_length=4096, description="The token or key. Stored encrypted, never shown again.")
+    panel_url: str | None = Field(default=None, max_length=300, description="The panel's address, such as "
+                                  "https://server.example.com:2083 (cPanel) or :8443 (Plesk). Needed to use the token.")
+    panel_user: str | None = Field(default=None, max_length=64, description="cPanel only: the account's user name")
 
 
 # Phase 2 can use these; SSH keys and WordPress application passwords arrive with Phases 4 and 5.
@@ -147,18 +151,20 @@ def update_site(site_id: int, body: SiteUpdate, db: DbDep, user: CurrentUser) ->
 
 
 def add_credential(db: Session, vault: CredentialVault, site: Site, user: User, kind: CredentialKind,
-                   value: str) -> Credential:
+                   value: str, *, panel_url: str | None = None, panel_user: str | None = None) -> Credential:
     if kind not in PHASE2_KINDS:
         raise AppError(422, "kind_not_supported_yet",
                        "This kind of access arrives in a later phase. Use a cPanel or Plesk API token, or the agent API key.")
     if not value.strip() or any(ch.isspace() for ch in value.strip()):
         raise AppError(422, "invalid_token", "That does not look like an API token or key.")
-    cred = Credential(site_id=site.id, kind=kind, encrypted_value=vault.encrypt(value.strip()))
+    # The address belongs to this token: a new address needs the token again, so nobody can point a saved token elsewhere.
+    cred = Credential(site_id=site.id, kind=kind, encrypted_value=vault.encrypt(value.strip()),
+                      panel_url=panel_address(kind, panel_url), panel_user=panel_username(kind, panel_user))
     db.add(cred)
     site.access_method = METHOD_FOR_CREDENTIAL[kind]
     db.flush()
     db.add(AuditLog(user_id=user.id, site_id=site.id, action="credential.added",
-                    detail={"credential_id": cred.id, "kind": kind.value}))
+                    detail={"credential_id": cred.id, "kind": kind.value, "panel_url": cred.panel_url}))
     db.commit()
     db.refresh(site)
     return cred
@@ -168,7 +174,8 @@ def add_credential(db: Session, vault: CredentialVault, site: Site, user: User, 
 def create_credential(site_id: int, body: CredentialIn, request: Request, db: DbDep, user: CurrentUser) -> dict:
     """Store an owner-created API token or key, Fernet-encrypted. Passwords are not accepted."""
     site = _visible(db, site_id, user, write=True)
-    cred = add_credential(db, request.app.state.vault, site, user, body.kind, body.value)
+    cred = add_credential(db, request.app.state.vault, site, user, body.kind, body.value,
+                          panel_url=body.panel_url, panel_user=body.panel_user)
     return {"id": cred.id, "kind": cred.kind.value, "created_at": cred.created_at.isoformat(),
             "access_method": site.access_method.value}
 
@@ -184,7 +191,9 @@ def revoke_credential(site_id: int, credential_id: int, db: DbDep, user: Current
     db.flush()
     db.refresh(site)
     if CREDENTIAL_FOR_METHOD.get(site.access_method) not in {c.kind for c in site.credentials}:
-        site.access_method = AccessMethod.external
+        # The newest one that is left, if any.
+        site.access_method = next((METHOD_FOR_CREDENTIAL[c.kind] for c in reversed(site.credentials)
+                                   if c.kind in METHOD_FOR_CREDENTIAL), AccessMethod.external)
     db.add(AuditLog(user_id=user.id, site_id=site.id, action="credential.revoked",
                     detail={"credential_id": credential_id, "kind": cred.kind.value}))
     db.commit()

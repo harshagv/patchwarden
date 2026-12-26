@@ -39,6 +39,12 @@
       {% if st.auto_fixes %}<p>Automatic fixes applied on staging:</p><ul>{% for a in st.auto_fixes %}<li>{{ a.file }}:{{ a.line }}: {{ a.title }}</li>{% endfor %}</ul>{% endif %}
       {% if st.checks %}<p>{% for c in st.checks %}<span class="{{ 'ok' if c.ok else 'bad' }}">{{ c.label }} {{ c.path }}: {{ "passed" if c.ok else "failed" }} ({{ c.status or c.detail }})</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
       {% if st.remaining and st.remaining.errors %}<p class="bad">Still to fix on staging:</p><ul>{% for h in st.remaining.hits if h.severity == "error" %}<li>{{ h.file }}:{{ h.line }}: {{ h.title }}. {{ h.fix }}</li>{% endfor %}</ul>{% endif %}
+      {% if st.promotes %}
+      <p>These {{ st.promotes | length }} files from staging replace the live versions when you promote, or are added:</p>
+      <ul>{% for file, live in (st.promotes | dictsort)[:50] %}<li>{{ file }}{% if live is none %} (new){% endif %}</li>{% endfor %}
+        {% if st.promotes | length > 50 %}<li>and {{ st.promotes | length - 50 }} more</li>{% endif %}</ul>
+      <p class="muted">Is your staging copy old? Then these may be older versions than the live ones. Make a new copy first.</p>
+      {% endif %}
       <ol class="muted">{% for s in st.steps %}<li>{{ s.step }}: {{ s.detail }}</li>{% endfor %}</ol>
     </section>
     {% endif %}

@@ -28,19 +28,31 @@ from ..config import Settings
 from ..errors import AppError
 from ..fakes import DemoWorld
 from ..models import AuditLog, Migration, MigrationState, PatchJob, PatchState, Scan, Site, User
-from ..patch.adapters import AdapterError, HostingAdapter
+from ..patch.adapters import AdapterError, HostingAdapter, same_version
 from ..patch.backups import BackupStore
-from ..patch.service import CHECK_LABELS, PatchRunner, build_adapter, check_targets, run_checks
+from ..patch.service import (
+    CHECK_LABELS,
+    PatchRunner,
+    build_adapter,
+    check_targets,
+    in_progress,
+    lock_site,
+    other_run,
+    run_checks,
+    run_recovery,
+)
 from ..scanner.fetch import SafeFetcher
-from ..scanner.versions import FIXED_VERSIONS, fmt, parse_version
+from ..scanner.versions import FIXED_VERSIONS, fmt, includes_fix, parse_version
 from ..security import access
 from ..security.crypto import CredentialVault
 from .scanner import (
+    OUTSIDE_NOTE,
     Codebase,
     apply_auto_fixes,
     build_plan,
     code_hash,
     is_code,
+    live_versions,
     name_some,
     scan_files,
     split_for_promotion,
@@ -153,6 +165,33 @@ def _pick_target(current: str, requested: str | None, available: list[str] | Non
     raise AppError(409, "no_target", "The host does not offer a supported PHP version with the fix yet.")
 
 
+def _pick_line(current: str, requested: str | None, available: list[str], host: str) -> str:
+    """The target for a host where the owner can choose only the PHP line. Which release the line is, and whether
+    that has the fix, is measured on staging and again after the promotion."""
+    cur = parse_version(current)
+    if cur is None:
+        raise AppError(409, "version_unreadable", "We could not read the site's PHP version from the host.")
+    if cur.branch >= (8, 3):
+        raise AppError(409, "patch_not_migrate",
+                       f"PHP {fmt(cur.branch)} is on a supported line. With {host}, the hosting company installs its "
+                       f"updates: ask them for PHP {fmt(FIXED_VERSIONS.get(cur.branch, cur.branch))} or newer.")
+    offered = {p.branch for v in available if (p := parse_version(v))} & set(TARGET_LINES)
+    if requested:
+        want = parse_version(requested)
+        if want is None or want.branch not in TARGET_LINES:
+            raise AppError(422, "invalid_target", "Pick PHP 8.3, 8.4 or 8.5.")
+        if want.patch is not None:
+            raise AppError(422, "invalid_target", f"With {host}, you can choose only the PHP line, for example "
+                                                  f"{fmt(want.branch)}. The hosting company installs the releases.")
+        if want.branch not in offered:
+            raise AppError(422, "target_unavailable", f"The host does not offer PHP {requested} for this site.")
+        return fmt(want.branch)
+    for line in TARGET_LINES:
+        if line in offered:
+            return fmt(line)
+    raise AppError(409, "no_target", "The host does not offer a supported PHP version yet.")
+
+
 async def create_migration(db: Session, *, site: Site, user: User, to_version: str | None, vault: CredentialVault,
                            world: DemoWorld | None, uploaded: dict[str, str] | None = None,
                            from_version: str | None = None, sandbox=None) -> Migration:
@@ -174,7 +213,10 @@ async def create_migration(db: Session, *, site: Site, user: User, to_version: s
                                "Tell us the site's current PHP version (from_version), or scan the site first.")
     except AdapterError as exc:
         raise AppError(502, exc.code, exc.message) from None
-    target = _pick_target(current, to_version, available)
+    if adapter is not None and not adapter.chooses_releases:
+        target = _pick_line(current, to_version, available or [], adapter.display_name)
+    else:
+        target = _pick_target(current, to_version, available)
     # In a thread, so that other requests are answered meanwhile. Only plain values go in, never the session.
     breakage = await asyncio.to_thread(scan_files, files, current, target)
     plan = build_plan(breakage)
@@ -201,6 +243,14 @@ def _held_back_note(held: list[str]) -> str:
     """For the owner: which code files a promotion leaves alone although staging has another version."""
     return (f"Not copied to production, because they hold or seem to hold this site's own settings: {name_some(held)}. "
             "Production's version differs from the one tested on staging.")
+
+
+def _promotes_note(promotes: dict[str, str | None]) -> str:
+    if not promotes:
+        return "The code on production is the same, so a promotion copies no files."
+    new = sum(1 for live in promotes.values() if live is None)
+    return (f"A promotion copies {len(promotes)} file(s) to production: {len(promotes) - new} replace the live "
+            f"version, and {new} are new there.")
 
 
 _HELD_BACK_ADVICE = " If your developer changed code in them on staging, make the same change on production by hand"
@@ -272,6 +322,7 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
                 report["staging_created"] = False
                 step("staging", True, f"Re-using {domain}, with any changes your developer made there.")
             report["staging_domain"] = domain
+            await staging.clean_up()
 
             code = await staging.read_code()
             changed, applied = await asyncio.to_thread(apply_auto_fixes, code, mig.from_version, mig.to_version)
@@ -284,25 +335,46 @@ async def run_staging(factory: sessionmaker[Session], settings: Settings, vault:
             await staging.set_php_version(mig.to_version)
             await staging.restart_php()
             version = await staging.php_version()
+            switched = same_version(staging, version, mig.to_version)
+            fixed = True
+            if switched and not staging.chooses_releases:  # the host chose the release, so find out which one it is
+                version = await staging.exact_version()
+                switched, fixed = same_version(staging, version, mig.to_version), includes_fix(version)
             checks = await run_checks(fetcher, _staging_site(mig.site, domain))
             code = await staging.read_code()
             remaining = await asyncio.to_thread(scan_files, code, mig.from_version, mig.to_version)
             report.update(php_version=version, checks=checks, remaining=remaining,
                           code_hash=await asyncio.to_thread(code_hash, code))
             failing = [c for c in checks if not c["ok"]]
-            step("switch", version == mig.to_version, f"Staging runs PHP {version}.")
+            step("switch", switched and fixed, f"Staging runs PHP {version}."
+                 + ("" if fixed else " That release does not have the PHP2Shell fix. Ask your host to update it."))
             step("checks", not failing, "All checks passed on staging." if not failing else
                  "Failing on staging: " + ", ".join(f"{c['label'].lower()} {c['path']} ({c['status']})" for c in failing))
             step("rescan", remaining["errors"] == 0,
                  "No breaking code left." if remaining["errors"] == 0 else
                  f"{remaining['errors']} breaking change(s) still need a developer fix on staging.")
             prod_code = await prod.read_code()  # read-only
-            _deploy, held = await asyncio.to_thread(split_for_promotion, code, prod_code)
+            deploy, held = await asyncio.to_thread(split_for_promotion, code, prod_code)
             report["held_back"] = held
+            # What the owner signs off. The hashes show later whether production changed in the meantime.
+            report["promotes"] = await asyncio.to_thread(live_versions, deploy, prod_code)
+            step("promotes", True, _promotes_note(report["promotes"]))
             note = _held_back_note(held) + _HELD_BACK_ADVICE + " before you promote." if held else ""
             if held:
                 step("held_back", True, note)
-            passed = version == mig.to_version and not failing and remaining["errors"] == 0
+            links = [f for f in getattr(prod_code, "left_out", [])
+                     if any(p.startswith(f) if f.endswith("/") else p == f for p in deploy)]
+            if links:
+                step("links", True, warning := f"On production these are links or files that we could not read: "
+                     f"{name_some(links)}. If one is a link to another place, the promotion will stop before it "
+                     "changes anything.")
+                note = f"{note} {warning}".lstrip()
+            if remaining["code_outside"]:
+                step("code_outside", True, OUTSIDE_NOTE)
+                note = f"{note} {OUTSIDE_NOTE}".lstrip()
+            if staging.notes:
+                step("left_behind", True, " ".join(staging.notes.values()))
+            passed = switched and fixed and not failing and remaining["errors"] == 0
             if passed:
                 finish(True, f"Staging passed on PHP {mig.to_version}. Check {domain} yourself, then sign off. "
                              f"{note}".rstrip())
@@ -349,6 +421,10 @@ def start_promotion(db: Session, mig: Migration, user: User) -> PatchJob:
                          "checks": checks, "steps": mig.plan.get("steps", []),
                          "changes_made": "Signed off from the tested staging site."}},
     )
+    lock_site(db, mig.site_id)  # one change at a time per site; held until _claim() commits
+    if other_run(db, mig.site_id):
+        db.rollback()
+        raise in_progress()
     db.add(job)
     db.flush()
     _claim(db, mig, (MigrationState.signed_off,), MigrationState.promoting,
@@ -386,8 +462,7 @@ async def run_promotion(factory: sessionmaker[Session], settings: Settings, vaul
             return settle()  # the production run finished; only the migration record was left behind
         if resume and job.report.get("changing"):
             # Interrupted while production was changing: put production back from the backup.
-            prod = build_adapter(mig.site, vault, world)
-            await PatchRunner(db, job, prod, fetcher, settings, actor_id, store).recover()
+            await run_recovery(db, job, settings, vault, world, fetcher, store, actor_id)
             return settle()
 
         def stop(message: str, state: MigrationState = MigrationState.promotion_failed) -> None:
@@ -415,6 +490,12 @@ async def run_promotion(factory: sessionmaker[Session], settings: Settings, vaul
 
         # Code only: production keeps its own database and config files.
         deploy, held = await asyncio.to_thread(split_for_promotion, staging_code, prod_code)
+        signed = (mig.staging_report or {}).get("promotes")  # a report from before this was recorded has none
+        now = await asyncio.to_thread(live_versions, deploy, prod_code)
+        if signed is not None and (moved := [p for p, live in now.items() if p not in signed or signed[p] != live]):
+            return stop(f"These files changed on production after the staging tests, so a promotion would undo that: "
+                        f"{name_some(moved)}. Nothing was changed. Make the same changes on staging, run the staging "
+                        "tests again and sign off again.", MigrationState.staging_failed)
         promotion.update(files=sorted(deploy), held_back=held)
         mig.promotion = dict(promotion)  # kept if the run is interrupted
         db.commit()

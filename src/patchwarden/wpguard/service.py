@@ -347,19 +347,29 @@ async def fix_it(db: Session, site: Site, user: User, *, vault, world) -> dict:
                 "fixed_in": next(v["fixed_in"] for v in c["vulnerabilities"] if _can_update(c, v))}
                for c in components] if key is not None and key.last_seen_at is not None else []
 
+    job = advice = None
     if risk == Risk.patch_now:
         if site.access_method not in PANEL_METHODS:
             raise AppError(409, "panel_token_needed",
                            "Updating PHP needs access to your hosting panel (the WordPress plugin cannot change PHP). "
                            "Add your cPanel or Plesk API token first.")
-        job = await patches.create_dry_run(db, site=site, user=user, to_version=None, vault=vault, world=world,
-                                           state=PatchState.awaiting_approval, components=updates, origin="fix_it")
-    elif updates:
+        try:
+            job = await patches.create_dry_run(db, site=site, user=user, to_version=None, vault=vault, world=world,
+                                               state=PatchState.awaiting_approval, components=updates, origin="fix_it")
+        except AppError as exc:
+            if exc.code != "host_updates_php" or not updates:
+                raise
+            advice = exc.message  # only the host can update PHP; the plugin can still do its part
+    started = {"kind": "patch", "advice": advice}
+    if job is not None:
+        return {**started, "id": job.id, "url": f"/dashboard/patches/{job.id}"}
+    if updates:
         job = PatchJob(site_id=site.id, from_version=scan.detected_version or "", to_version=scan.detected_version or "",
                        state=PatchState.awaiting_approval, requested_by=user.id,
                        report={"origin": "fix_it", "dry_run_at": utcnow().isoformat(), "steps": [],
                                "plan": {"access": "Patchwarden plugin", "from_version": scan.detected_version,
                                         "to_version": scan.detected_version, "checks": [], "components": updates,
+                                        "advice": advice,
                                         "steps": [f"Ask the Patchwarden plugin to update the {u['type']} {u['slug']} "
                                                   f"to {u['fixed_in']} or newer." for u in updates],
                                         "changes_made": "None yet. Nothing changes until you approve."}})
@@ -374,7 +384,7 @@ async def fix_it(db: Session, site: Site, user: User, *, vault, world) -> dict:
         raise AppError(409, "nothing_to_fix", "There is no update we can run for you. The fix list says what you can do.")
     else:
         raise AppError(409, "nothing_to_fix", "There is nothing to fix right now. We will tell you if that changes.")
-    return {"kind": "patch", "id": job.id, "url": f"/dashboard/patches/{job.id}"}
+    return {**started, "id": job.id, "url": f"/dashboard/patches/{job.id}"}
 
 
 def queue_component_updates(db: Session, job: PatchJob) -> list[PluginAction]:
@@ -392,7 +402,27 @@ def queue_component_updates(db: Session, job: PatchJob) -> list[PluginAction]:
     return actions
 
 
+def cancel_component_updates(db: Session, job: PatchJob) -> list[dict]:
+    """For a rollback of the PHP part. Returns the job's updates for the report. The caller holds the site's lock."""
+    actions = db.scalars(select(PluginAction).where(PluginAction.patch_job_id == job.id)
+                         .execution_options(populate_existing=True)).all()
+    for a in actions:
+        if a.state in ("queued", "sent"):
+            a.result = {"ok": False, "version": None, "detail": "Cancelled, because a rollback was asked for." + (
+                " The plugin had already fetched it, so it may have run." if a.state == "sent" else "")}
+            a.state, a.finished_at = "failed", utcnow()
+    return _component_states(actions)
+
+
+def _component_states(actions) -> list[dict]:
+    return [{"id": a.id, "slug": a.payload.get("slug"), "type": a.payload.get("type"), "state": a.state,
+             "result": a.result} for a in actions]
+
+
 def pull_actions(db: Session, key: PluginKey) -> list[dict]:
+    from ..patch.service import lock_site
+
+    lock_site(db, key.site_id)  # a rollback may cancel them at this moment
     actions = db.scalars(select(PluginAction).where(PluginAction.site_id == key.site_id,
                                                     PluginAction.state == "queued").order_by(PluginAction.id)).all()
     out = []
@@ -405,6 +435,9 @@ def pull_actions(db: Session, key: PluginKey) -> list[dict]:
 
 
 def action_result(db: Session, key: PluginKey, action_id: int, ok: bool, detail: str, version: str | None) -> PluginAction:
+    from ..patch.service import lock_site
+
+    lock_site(db, key.site_id)  # a rollback may cancel it at this moment
     a = db.get(PluginAction, action_id)
     if a is None or a.site_id != key.site_id or a.state not in {"sent", "queued"}:
         raise AppError(404, "action_not_found", "That action is not waiting for a result.")
@@ -421,8 +454,7 @@ def action_result(db: Session, key: PluginKey, action_id: int, ok: bool, detail:
 def _settle_job(db: Session, job: PatchJob) -> None:
     actions = db.scalars(select(PluginAction).where(PluginAction.patch_job_id == job.id)).all()
     report = dict(job.report)
-    report["components"] = [{"id": a.id, "slug": a.payload.get("slug"), "type": a.payload.get("type"),
-                             "state": a.state, "result": a.result} for a in actions]
+    report["components"] = _component_states(actions)
     if all(a.state in {"done", "failed"} for a in actions) and job.state == PatchState.running:
         failed = [a.payload.get("slug") for a in actions if a.state == "failed"]
         job.state = PatchState.failed if failed else PatchState.succeeded
